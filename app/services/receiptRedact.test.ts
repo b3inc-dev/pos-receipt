@@ -6,6 +6,7 @@ import {
   parseReceiptPrintSnapshot,
   redactReceiptPrintSnapshot,
   renderReceiptHtmlByPaperWidth,
+  storedReceiptIssueDate,
   REDACTED_RECIPIENT_NAME,
 } from "./receiptPrintSnapshot.server";
 import { redactReceiptIssuesForOrders, type ReceiptRedactDb } from "./receiptRedact.server";
@@ -121,5 +122,35 @@ describe("領収書の発行日は店のタイムゾーンの暦日", () => {
     assert.equal(parseReceiptPrintSnapshot(old)?.issueDate, undefined);
     const redacted = parseReceiptPrintSnapshot(redactReceiptPrintSnapshot(old, { ...row, createdAt: at }, "Asia/Tokyo"));
     assert.equal(redacted?.issueDate, "2026-11-24");
+  });
+});
+
+describe("発行済みの領収書の発行日は、紙面に残っている日を使う", () => {
+  // 2026-11-24 08:30 JST に Asia/Tokyo で発行し、紙面に 2026-11-24 を保存した
+  const at = new Date("2026-11-23T23:30:00Z");
+  const saved = encodeReceiptPrintSnapshot({
+    locationName: "店",
+    templateData,
+    issueDate: "2026-11-24",
+    renderedHtmlByPaperWidth: renderReceiptHtmlByPaperWidth({ ...row, createdAt: at }, "店", templateData, "2026-11-24"),
+  });
+  it("保存した日付があれば、あとで店のタイムゾーンを変えても同じ日", () => {
+    assert.equal(storedReceiptIssueDate(saved, at, "UTC"), "2026-11-24");
+    assert.equal(storedReceiptIssueDate(saved, at, "Asia/Tokyo"), "2026-11-24");
+    // 削除の作り直しとも同じ日
+    assert.equal(parseReceiptPrintSnapshot(redactReceiptPrintSnapshot(saved, { ...row, createdAt: at }, "UTC"))?.issueDate, "2026-11-24");
+  });
+  it("古い紙面（日付なし）は店のタイムゾーンで出す", () => {
+    const old = encodeReceiptPrintSnapshot({
+      locationName: "店",
+      templateData,
+      renderedHtmlByPaperWidth: renderReceiptHtmlByPaperWidth({ ...row, createdAt: at }, "店", templateData, "2026-11-23"),
+    });
+    assert.equal(storedReceiptIssueDate(old, at, "Asia/Tokyo"), "2026-11-24");
+    assert.equal(storedReceiptIssueDate(old, at, "UTC"), "2026-11-23");
+  });
+  it("紙面なし・読めない紙面は店のタイムゾーンで出す", () => {
+    assert.equal(storedReceiptIssueDate(null, at, "Asia/Tokyo"), "2026-11-24");
+    assert.equal(storedReceiptIssueDate("{broken", at, "Asia/Tokyo"), "2026-11-24");
   });
 });

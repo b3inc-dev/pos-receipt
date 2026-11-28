@@ -126,6 +126,18 @@ export function receiptIssueDateInTimeZone(createdAt: Date, ianaTimezone: string
   return getCalendarDateStringInTimeZone(createdAt, ianaTimezone);
 }
 
+/**
+ * 既に発行した領収書の発行日。紙面に残っている日があればそれを使い（再応答・再印刷・削除の作り直しで日付をそろえる）、
+ * 無い（紙面なし・この項目が入る前の紙面）ときだけ店のタイムゾーンで出す。
+ */
+export function storedReceiptIssueDate(
+  raw: string | null | undefined,
+  createdAt: Date,
+  ianaTimezone: string,
+): string {
+  return parseReceiptPrintSnapshot(raw)?.issueDate ?? receiptIssueDateInTimeZone(createdAt, ianaTimezone);
+}
+
 /** 発行時と同じ形で、58mm・80mm の領収書 HTML を作る（発行と、削除の依頼での作り直しで共通） */
 export function renderReceiptHtmlByPaperWidth(
   row: ReceiptIssueForPrint,
@@ -181,7 +193,7 @@ export function redactReceiptPrintSnapshot(
   const snapshot = parseReceiptPrintSnapshot(raw);
   if (!snapshot) return null;
   // 発行日は紙面に残っている日を使う。無い（古い紙面）ときは店のタイムゾーンで出し直す
-  const issueDate = snapshot.issueDate ?? receiptIssueDateInTimeZone(row.createdAt, ianaTimezone);
+  const issueDate = storedReceiptIssueDate(raw, row.createdAt, ianaTimezone);
   return encodeReceiptPrintSnapshot({
     locationName: snapshot.locationName,
     templateData: snapshot.templateData,
