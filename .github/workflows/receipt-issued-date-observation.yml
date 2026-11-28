@@ -1,0 +1,21 @@
+name: Receipt issued date saved snapshot regression
+on:
+  pull_request:
+    paths:
+      - tests/independent/receipt-issued-date-observation.mjs
+      - .github/workflows/receipt-issued-date-observation.yml
+      - app/routes/api.receipts.issue.tsx
+      - app/services/receiptPrintSnapshot.server.ts
+      - app/utils/calendarDateInTimeZone.ts
+permissions:
+  contents: read
+jobs:
+  saved-date-versus-retry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Assert saved-date consistency and legacy fallback (synthetic dependencies)
+        run: node --experimental-vm-modules tests/independent/receipt-issued-date-observation.mjs
