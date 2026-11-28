@@ -23,7 +23,8 @@ import {
   type PrintSettings,
 } from "../utils/appSettings.server";
 import { resolvePaperWidthMm } from "../services/printUnification.server";
-import { parseReceiptPrintSnapshot } from "../services/receiptPrintSnapshot.server";
+import { parseReceiptPrintSnapshot, receiptIssueDateInTimeZone } from "../services/receiptPrintSnapshot.server";
+import { getShopTimezoneForDaily } from "../utils/shopTimezone.server";
 import { PRINT_CSP } from "../services/receiptLayoutPrint.server";
 import { insertPrintMarkAtTop, printMarksFor } from "../services/printMarks";
 import { getPrintMarkSettings, wasPrinted } from "../services/printMarks.server";
@@ -32,7 +33,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   try {
     const authResult = await authenticatePosRequestOrCorsError(request);
     if (authResult instanceof Response) return authResult;
-    const { shop } = authResult;
+    const { admin, shop } = authResult;
     const id = params.id;
     if (!id) {
       return corsErrorJson(request, { ok: false, error: "id is required" }, 400);
@@ -108,7 +109,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       proviso: issued.proviso ?? (templateData as { defaultProviso?: string }).defaultProviso ?? "お買上品代として",
       amount: Number(issued.amount),
       currency: issued.currency ?? "JPY",
-      issueDate: issued.createdAt.toISOString().slice(0, 10),
+      // 店のタイムゾーンの暦日（紙面を保存する前に発行した領収書だけがここを通る）
+      issueDate: receiptIssueDateInTimeZone(issued.createdAt, await getShopTimezoneForDaily(admin, shop.id)),
       orderName: issued.orderName ?? undefined,
       locationName: currentLocationName,
       companyName: templateData.companyName,

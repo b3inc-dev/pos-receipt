@@ -6,6 +6,7 @@ import type { ActionFunctionArgs } from "react-router";
 import { authenticatePosRequestOrCorsError, corsErrorJson, corsPreflightResponse } from "../utils/posAuth.server";
 import prisma from "../db.server";
 import { DEFAULT_TEMPLATE, type ReceiptTemplateData } from "./api.settings.receipt-template";
+import { getCalendarDateStringInTimeZone, getShopTimezoneForDaily } from "../utils/shopTimezone.server";
 
 const ORDER_QUERY = `#graphql
   query ReceiptOrder($id: ID!) {
@@ -68,7 +69,8 @@ export async function action({ request }: ActionFunctionArgs) {
       ...(tmpl ? (JSON.parse(tmpl.templateJson) as Partial<ReceiptTemplateData>) : {}),
     };
 
-    const issueDate = new Date().toISOString().slice(0, 10);
+    // 今日は店のタイムゾーンの暦日（UTC だと日本時間 0:00〜8:59 が前の日になる）
+    const issueDate = getCalendarDateStringInTimeZone(new Date(), await getShopTimezoneForDaily(admin, shop.id));
     const effectiveProviso = String(proviso || templateData.defaultProviso || "お買上品代として");
 
     const preview = {
