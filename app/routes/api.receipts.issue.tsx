@@ -9,7 +9,11 @@ import type { ActionFunctionArgs } from "react-router";
 import { authenticatePosRequestOrCorsError, corsErrorJson, corsPreflightResponse } from "../utils/posAuth.server";
 import prisma from "../db.server";
 import { DEFAULT_TEMPLATE, type ReceiptTemplateData } from "./api.settings.receipt-template";
-import { encodeReceiptPrintSnapshot, renderReceiptHtmlByPaperWidth } from "../services/receiptPrintSnapshot.server";
+import {
+  encodeReceiptPrintSnapshot,
+  receiptIssueDateInTimeZone,
+  renderReceiptHtmlByPaperWidth,
+} from "../services/receiptPrintSnapshot.server";
 import { getPrintLayout, renderLayoutForPrint } from "../services/receiptLayoutPrint.server";
 import { LAYOUT_RECEIPT_ORDER_QUERY, receiptTemplateData } from "../services/receiptLayoutAdapters";
 import { getShopTimezoneForDaily } from "../utils/shopTimezone.server";
@@ -37,6 +41,8 @@ export async function action({ request }: ActionFunctionArgs) {
     const authResult = await authenticatePosRequestOrCorsError(request);
     if (authResult instanceof Response) return authResult;
     const { admin, shop, corsJson } = authResult;
+    // 発行日は店のタイムゾーンの暦日（UTC の日付だと日本時間 0:00〜8:59 の発行が前の日になる）
+    const shopTimezone = await getShopTimezoneForDaily(admin, shop.id);
 
     const body = await request.json() as Record<string, unknown>;
     const { orderId, recipientName, proviso, isReissue, staffMemberId, idempotencyKey } = body;
@@ -72,7 +78,7 @@ export async function action({ request }: ActionFunctionArgs) {
               proviso: existing.proviso,
               amount: Number(existing.amount),
               currency: existing.currency,
-              issueDate: existing.createdAt.toISOString().slice(0, 10),
+              issueDate: receiptIssueDateInTimeZone(existing.createdAt, shopTimezone),
               isReissue: existing.isReissue,
               templateVersion: existing.templateVersion,
             },
@@ -134,7 +140,7 @@ export async function action({ request }: ActionFunctionArgs) {
           layoutSource = {
             shop: json.data.shop ?? null,
             order: json.data.order,
-            timezone: await getShopTimezoneForDaily(admin, shop.id),
+            timezone: shopTimezone,
           };
         }
       } catch {
@@ -164,10 +170,12 @@ export async function action({ request }: ActionFunctionArgs) {
         },
       });
 
+      const createdIssueDate = receiptIssueDateInTimeZone(created.createdAt, shopTimezone);
       let rendered: Record<58 | 80, string> = renderReceiptHtmlByPaperWidth(
         { ...created, proviso: created.proviso ?? effectiveProviso },
         locationName,
         templateData as unknown as Record<string, unknown>,
+        createdIssueDate,
       );
       if (receiptLayout && layoutSource) {
         // レイアウトで作れなくても（タイムゾーンの設定の誤りなど）領収書の発行は止めない
@@ -199,6 +207,7 @@ export async function action({ request }: ActionFunctionArgs) {
       const printSnapshotJson = encodeReceiptPrintSnapshot({
         locationName,
         templateData: templateData as unknown as Record<string, unknown>,
+        issueDate: createdIssueDate,
         renderedHtmlByPaperWidth: rendered,
       });
 
@@ -208,7 +217,7 @@ export async function action({ request }: ActionFunctionArgs) {
       });
     });
 
-    const issueDate = issued.createdAt.toISOString().slice(0, 10);
+    const issueDate = receiptIssueDateInTimeZone(issued.createdAt, shopTimezone);
 
     const receiptData = {
       receiptIssueId: issued.id,

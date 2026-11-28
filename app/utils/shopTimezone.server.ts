@@ -5,6 +5,9 @@
  */
 import { getAppSetting, GENERAL_SETTINGS_KEY, type GeneralSettings } from "./appSettings.server";
 import { adminGraphqlWithRetry } from "../lib/shopifyGraphqlThrottle.server";
+// 暦日の変換は DB を読まない部品に分けた（領収書の紙面・試験からも使う）。ここからも今までどおり読める
+import { getCalendarDateStringInTimeZone } from "./calendarDateInTimeZone";
+export { getCalendarDateStringInTimeZone };
 
 type AdminClient = {
   graphql: (query: string, opts?: object) => Promise<{ json: () => Promise<unknown> }>;
@@ -15,6 +18,15 @@ const SHOP_TIMEZONE_QUERY = `#graphql
 `;
 
 const FALLBACK_TIMEZONE = "Asia/Tokyo";
+
+/**
+ * 管理画面の一般設定のタイムゾーンだけで決める（Shopify に聞けないとき。お客様の削除の依頼など）。
+ * 未保存なら Asia/Tokyo。
+ */
+export async function getShopTimezoneFromSettings(shopId: string): Promise<string> {
+  const general = await getAppSetting<Partial<GeneralSettings>>(shopId, GENERAL_SETTINGS_KEY);
+  return general?.defaultTimezone?.trim() || FALLBACK_TIMEZONE;
+}
 
 /**
  * 日次集計に使うタイムゾーンを取得する。
@@ -196,24 +208,6 @@ export function getDayRangeShopifySearchIso(
 ): { start: string; end: string } {
   const { startUtcIso, endUtcIso } = getDayRangeInUtc(dateStr, ianaTimezone);
   return { start: startUtcIso, end: endUtcIso };
-}
-
-/**
- * 指定した瞬間を、IANA タイムゾーン上の暦日 YYYY-MM-DD に変換する。
- * サーバが UTC のときでも店舗の「今日」と一致させる（売上サマリーの targetDate 既定・当日判定など）。
- */
-export function getCalendarDateStringInTimeZone(date: Date, ianaTimezone: string): string {
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: ianaTimezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  const parts = formatter.formatToParts(date);
-  const y = parts.find((p) => p.type === "year")?.value ?? "1970";
-  const m = parts.find((p) => p.type === "month")?.value ?? "01";
-  const d = parts.find((p) => p.type === "day")?.value ?? "01";
-  return `${y}-${m}-${d}`;
 }
 
 /**

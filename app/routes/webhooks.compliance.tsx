@@ -20,6 +20,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { redactReceiptIssuesForOrders } from "../services/receiptRedact.server";
+import { getShopTimezoneFromSettings } from "../utils/shopTimezone.server";
 import {
   buildCustomerDataInventory,
   expandOrderIdVariants,
@@ -114,9 +115,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       if (orderIds.length > 0) {
         const dbShop = await prisma.shop.findFirst({ where: { shopDomain } });
         if (dbShop) {
+          const redactTimezone = await getShopTimezoneFromSettings(dbShop.id);
           await Promise.all([
             // 宛名は列と、発行時の紙面（printSnapshotJson の HTML）の両方から消す（刷り直しで宛名が出ないように）
-            redactReceiptIssuesForOrders(prisma, dbShop.id, orderIds),
+            redactReceiptIssuesForOrders(prisma, dbShop.id, orderIds, redactTimezone),
             prisma.specialRefundEvent.updateMany({
               where: { shopId: dbShop.id, sourceOrderId: { in: orderIds } },
               data: { note: "[redacted]" },

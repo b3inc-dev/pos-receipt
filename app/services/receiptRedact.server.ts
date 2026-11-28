@@ -14,6 +14,8 @@ export async function redactReceiptIssuesForOrders(
   db: ReceiptRedactDb,
   shopId: string,
   orderIds: string[],
+  /** 古い紙面（発行日を持たない）を作り直すときの、店のタイムゾーン */
+  ianaTimezone: string,
 ): Promise<number> {
   if (orderIds.length === 0) return 0;
   const rows = await db.receiptIssue.findMany({
@@ -34,7 +36,7 @@ export async function redactReceiptIssuesForOrders(
       where: { id: row.id },
       data: {
         recipientName: REDACTED_RECIPIENT_NAME,
-        printSnapshotJson: redactReceiptPrintSnapshot(row.printSnapshotJson, row),
+        printSnapshotJson: redactReceiptPrintSnapshot(row.printSnapshotJson, row, ianaTimezone),
       },
     });
   }
