@@ -199,7 +199,7 @@ export default function ReceiptLayoutEdit() {
                 {!printEnabled ? <Card><BlockStack gap="300"><Text as="h2" variant="headingMd">標準デザインのプレビュー</Text>
                     <ReceiptLayoutPreview html={applyPrinterProfile(standardDesignPreview(kind, basics), printerProfile, basics.paperWidthMm)}
                       widthPx={paperWidthPx(basics.paperWidthMm)} viewportPx={printerGeometry(printerProfile, basics.paperWidthMm).viewportPx ?? paperWidthPx(basics.paperWidthMm)}
-                      horizontalScale={printerGeometry(printerProfile, basics.paperWidthMm).horizontalScale} />
+                      horizontalScale={printerGeometry(printerProfile, basics.paperWidthMm).horizontalScale} paperWidthMm={basics.paperWidthMm} />
                   </BlockStack></Card> : null}
 
               </BlockStack>
