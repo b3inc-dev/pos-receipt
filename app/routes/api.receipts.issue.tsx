@@ -13,6 +13,7 @@ import {
   encodeReceiptPrintSnapshot,
   receiptIssueDateInTimeZone,
   renderReceiptHtmlByPaperWidth,
+  storedReceiptIssueDate,
 } from "../services/receiptPrintSnapshot.server";
 import { getPrintLayout, renderLayoutForPrint } from "../services/receiptLayoutPrint.server";
 import { LAYOUT_RECEIPT_ORDER_QUERY, receiptTemplateData } from "../services/receiptLayoutAdapters";
@@ -78,7 +79,8 @@ export async function action({ request }: ActionFunctionArgs) {
               proviso: existing.proviso,
               amount: Number(existing.amount),
               currency: existing.currency,
-              issueDate: receiptIssueDateInTimeZone(existing.createdAt, shopTimezone),
+              // 紙面に残っている発行日を優先（店の設定を後で変えても、紙・再印刷と同じ日を返す）
+              issueDate: storedReceiptIssueDate(existing.printSnapshotJson, existing.createdAt, shopTimezone),
               isReissue: existing.isReissue,
               templateVersion: existing.templateVersion,
             },

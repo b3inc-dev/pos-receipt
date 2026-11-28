@@ -4,7 +4,7 @@ import { stripTypeScriptTypes, registerHooks } from 'node:module';
 registerHooks({resolve(specifier,context,nextResolve){if(specifier.startsWith('.') && context.parentURL && !/\.[cm]?[jt]sx?$/.test(specifier)){const url=new URL(specifier+'.ts',context.parentURL);if(fs.existsSync(url))return nextResolve(url.href,context);}return nextResolve(specifier,context);}});
 import assert from 'node:assert/strict';
 const root=new URL('../../',import.meta.url);
-const { encodeReceiptPrintSnapshot, receiptIssueDateInTimeZone, renderReceiptHtmlByPaperWidth, parseReceiptPrintSnapshot } = await import(new URL('app/services/receiptPrintSnapshot.server.ts',root));
+const { encodeReceiptPrintSnapshot, receiptIssueDateInTimeZone, renderReceiptHtmlByPaperWidth, parseReceiptPrintSnapshot, storedReceiptIssueDate } = await import(new URL('app/services/receiptPrintSnapshot.server.ts',root));
 const createdAt = new Date('2026-11-23T23:30:00Z');
 const record = {id:'synthetic-r1', orderId:'synthetic-order', orderName:'synthetic-order',recipientName:'Synthetic Recipient',proviso:'Goods',amount:100,currency:'JPY',createdAt,isReissue:false,templateVersion:1};
 const issuedDate=receiptIssueDateInTimeZone(createdAt,'Asia/Tokyo');
@@ -15,7 +15,7 @@ const mocks={
  '../utils/posAuth.server':{authenticatePosRequestOrCorsError:async()=>({admin:{},shop:{id:'synthetic-shop'},corsJson:(v,opts)=>Response.json(v,opts)}),corsErrorJson:(_r,v,s)=>Response.json(v,{status:s}),corsPreflightResponse:()=>new Response()},
  '../db.server':{default:{receiptIssue:{findUnique:async()=>record,create:neverWrite,update:neverWrite},$transaction:neverWrite}},
  './api.settings.receipt-template':{DEFAULT_TEMPLATE:{}},
- '../services/receiptPrintSnapshot.server':{encodeReceiptPrintSnapshot,receiptIssueDateInTimeZone,renderReceiptHtmlByPaperWidth},
+ '../services/receiptPrintSnapshot.server':{encodeReceiptPrintSnapshot,receiptIssueDateInTimeZone,renderReceiptHtmlByPaperWidth,storedReceiptIssueDate},
  '../services/receiptLayoutPrint.server':{getPrintLayout:neverWrite,renderLayoutForPrint:neverWrite},
  '../services/receiptLayoutAdapters':{LAYOUT_RECEIPT_ORDER_QUERY:'',receiptTemplateData:neverWrite},
  '../utils/shopTimezone.server':{getShopTimezoneForDaily:async()=>timezone},
@@ -28,7 +28,16 @@ const route=new vm.SourceTextModule(src,{context});
 await route.link(specifier=>{assert.ok(mocks[specifier],specifier);const values=mocks[specifier];return new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v);},{context});});
 await route.evaluate();
 const request=()=>new Request('http://localhost/api/receipts/issue',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({orderId:'synthetic-order',idempotencyKey:'synthetic-key'})});
-let response=await route.namespace.action({request:request()});let body=await response.json();assert.equal(body.receipt.issueDate,'2026-11-24');assert.equal(response.status,200);
-timezone='UTC';response=await route.namespace.action({request:request()});body=await response.json();
-const frozen=parseReceiptPrintSnapshot(record.printSnapshotJson);assert.equal(frozen.issueDate,'2026-11-24');assert.equal(body.receipt.issueDate,'2026-11-23');assert.notEqual(body.receipt.issueDate,frozen.issueDate);assert.equal(writes,0);
-console.log(JSON.stringify({candidate:'fc46b9bc7591feaa1fdd4c0903188ec9d07bb3e8',actual_route_executed:true,dependencies:'synthetic authorized route dependencies; no external or database connections',controls_passed:1,counterexamples_reproduced:1,created_at:'2026-11-23T23:30:00Z',initial_timezone:'Asia/Tokyo',current_timezone:'UTC',frozen_issue_date:frozen.issueDate,api_retry_issue_date:body.receipt.issueDate,writes,real_store_or_physical_acceptance:false}));
+const saved=record.printSnapshotJson;
+const legacy=encodeReceiptPrintSnapshot({locationName:'Synthetic',templateData:{showDate:true},renderedHtmlByPaperWidth:renderReceiptHtmlByPaperWidth(record,'Synthetic',{showDate:true},'2026-11-23')});
+const cases=[
+ {name:'saved date / same timezone',snapshot:saved,timezone:'Asia/Tokyo',expected:'2026-11-24'},
+ {name:'saved date / timezone changed',snapshot:saved,timezone:'UTC',expected:'2026-11-24'},
+ {name:'legacy snapshot / Tokyo fallback',snapshot:legacy,timezone:'Asia/Tokyo',expected:'2026-11-24'},
+ {name:'legacy snapshot / UTC fallback',snapshot:legacy,timezone:'UTC',expected:'2026-11-23'},
+ {name:'no snapshot / Tokyo fallback',snapshot:null,timezone:'Asia/Tokyo',expected:'2026-11-24'},
+ {name:'unreadable snapshot / Tokyo fallback',snapshot:'{broken',timezone:'Asia/Tokyo',expected:'2026-11-24'},
+];
+for(const c of cases){record.printSnapshotJson=c.snapshot;timezone=c.timezone;const response=await route.namespace.action({request:request()});const body=await response.json();assert.equal(response.status,200,c.name);assert.equal(body.idempotent,true,c.name);assert.equal(body.receipt.issueDate,c.expected,c.name);if(c.snapshot===saved)assert.equal(body.receipt.issueDate,parseReceiptPrintSnapshot(saved).issueDate,c.name);}
+assert.equal(writes,0);
+console.log(JSON.stringify({fixed_parent:'93481bdf69d215274b3214fa052fcbe88f39cb65',actual_route_executed:true,synthetic_dependencies_only:true,cases_passed:cases.length,writes,real_store_or_physical_acceptance:false}));

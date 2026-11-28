@@ -1,4 +1,4 @@
-name: Receipt issued date counterexample observation
+name: Receipt issued date saved snapshot regression
 on:
   pull_request:
     paths:
@@ -10,12 +10,12 @@ on:
 permissions:
   contents: read
 jobs:
-  observe-known-date-mismatch:
+  saved-date-versus-retry:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Observe the candidate counterexample (green is reproduction, not product acceptance)
+      - name: Assert saved-date consistency and legacy fallback (synthetic dependencies)
         run: node --experimental-vm-modules tests/independent/receipt-issued-date-observation.mjs
