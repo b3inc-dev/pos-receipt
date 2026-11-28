@@ -1,0 +1,21 @@
+name: Receipt issued date counterexample observation
+on:
+  pull_request:
+    paths:
+      - tests/independent/receipt-issued-date-observation.mjs
+      - .github/workflows/receipt-issued-date-observation.yml
+      - app/routes/api.receipts.issue.tsx
+      - app/services/receiptPrintSnapshot.server.ts
+      - app/utils/calendarDateInTimeZone.ts
+permissions:
+  contents: read
+jobs:
+  observe-known-date-mismatch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Observe the candidate counterexample (green is reproduction, not product acceptance)
+        run: node --experimental-vm-modules tests/independent/receipt-issued-date-observation.mjs
