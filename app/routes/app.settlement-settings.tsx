@@ -50,21 +50,21 @@ const TAX_ROUNDING_OPTIONS = [
 ];
 const REFUND_AGGREGATION_MODE_OPTIONS = [
   {
-    label: "注文を売った店舗に載せる（初めの設定）",
+    label: "注文を売ったロケーションに載せる（初めの設定）",
     value: "order_transaction",
   },
   {
-    label: "返金した POS の店舗に載せる（ほかの店で売った商品の返品は、返品を受けた店舗に載せる）",
+    label: "返金した POS のロケーションに載せる（ほかの店で売った商品の返品は、返品を受けたロケーションに載せる）",
     value: "refund_transaction_pos_location",
   },
 ];
 const NON_POS_REFUND_FALLBACK_OPTIONS = [
   {
-    label: "注文を売った店舗に載せる",
+    label: "注文を売ったロケーションに載せる",
     value: "order_retail_location",
   },
   {
-    label: "どの店舗の精算にも載せない",
+    label: "どのロケーションの精算にも載せない",
     value: "exclude",
   },
 ];
@@ -232,7 +232,7 @@ export default function SettlementSettingsPage() {
       >
         <TabGroupBar tabs={SETTLEMENT_TABS} />
         {/* 保存は Shopify の保存の帯（値が保存したときと違うときだけ「破棄」「保存」）。画面の中に保存ボタンを置かない（UI ルール v1.1 7章）。
-            返金を載せる店舗（nonPosTargetGid）も同じ帯で一緒に保存する */}
+            返金を載せるロケーション（nonPosTargetGid）も同じ帯で一緒に保存する */}
         <StateSaveForm values={{ form, nonPosTargetGid }} onSave={handleSave} onDiscard={(saved) => {
             setForm(saved.form);
             setNonPosTargetGid(saved.nonPosTargetGid);
@@ -243,7 +243,7 @@ export default function SettlementSettingsPage() {
             {/* 保存の成功はトーストで出し、保存のたびに出す（UI ルール v1.1 7章） */}
             <SuccessToast message={actionData?.ok ? "保存しました" : null} trigger={actionData} />
             <Layout.Section>
-              <AdminIntro><p>精算レシート・点検レシートの表題、出す項目と名前、税の出し方、返金をどの店舗の精算に載せるかを決めます。</p></AdminIntro>
+              <AdminIntro><p>精算レシート・点検レシートの表題、出す項目と名前、税の出し方、返金をどのロケーションの精算に載せるかを決めます。</p></AdminIntro>
             </Layout.Section>
 
             <Layout.AnnotatedSection title="表題とメモ" description="レシートのいちばん上の表題と、初めから入れておくメモです。">
@@ -273,7 +273,7 @@ export default function SettlementSettingsPage() {
                     <Checkbox label="商品券釣銭" checked={form.showVoucherChange} onChange={(v) => set("showVoucherChange", v)} />
                     <Checkbox label="基準日時" checked={form.showAsOf} onChange={(v) => set("showAsOf", v)} />
                     <Checkbox label="期間" checked={form.showPeriodLabel} onChange={(v) => set("showPeriodLabel", v)} />
-                    <Checkbox label="店舗名" checked={form.showLocationLabel} onChange={(v) => set("showLocationLabel", v)} />
+                    <Checkbox label="ロケーション名" checked={form.showLocationLabel} onChange={(v) => set("showLocationLabel", v)} />
                   </InlineStack>
                 </BlockStack>
               </Card>
@@ -296,8 +296,8 @@ export default function SettlementSettingsPage() {
             </Layout.AnnotatedSection>
 
             <Layout.AnnotatedSection
-              title="返金を載せる店舗"
-              description="日次精算で、返金をどの店舗の精算に載せるかを決めます。"
+              title="返金を載せるロケーション"
+              description="日次精算で、返金をどのロケーションの精算に載せるかを決めます。"
             >
               <Card>
                 <BlockStack gap="400">
@@ -310,14 +310,14 @@ export default function SettlementSettingsPage() {
                     }
                   />
                   <Select
-                    label="POS 以外の返金を載せる店舗"
+                    label="POS 以外の返金を載せるロケーション"
                     options={nonPosLocationOptions}
                     value={nonPosTargetGid}
                     onChange={setNonPosTargetGid}
-                    helpText="管理画面からの返金など、POS の店舗が付かない返金を載せる店舗です。選べるのは 1 店舗だけです。"
+                    helpText="管理画面からの返金など、POS のロケーションが付かない返金を載せるロケーションです。選べるのは 1 つだけです。"
                   />
                   <Select
-                    label="POS 以外の返金で、上の店舗を選んでいないとき"
+                    label="POS 以外の返金で、上のロケーションを選んでいないとき"
                     options={NON_POS_REFUND_FALLBACK_OPTIONS}
                     value={form.nonPosRefundFallbackMode}
                     onChange={(v) =>
