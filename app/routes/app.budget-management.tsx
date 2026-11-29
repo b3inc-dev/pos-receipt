@@ -22,6 +22,7 @@ import {
   Banner,
   Divider,
   InlineGrid,
+  Modal,
 } from "@shopify/polaris";
 import { useEffect, useState } from "react";
 import { authenticate } from "../shopify.server";
@@ -29,6 +30,7 @@ import prisma from "../db.server";
 import { resolveShop } from "../utils/shopResolver.server";
 import { getFullAccess, checkPlanAccess } from "../utils/planFeatures.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
+import { DateFilter } from "../components/DateFilter";
 import { ciaraBudgetSyncAvailable } from "../services/ciaraBudgetSync.server";
 import { TabGroupBar, BUDGET_TABS } from "../components/TabGroupBar";
 import { normalizeDateInput } from "../utils/budgetMonthGrid";
@@ -474,8 +476,9 @@ export default function BudgetManagementPage() {
     setNewAmount("");
   };
 
+  // 削除の確認はブラウザの確認でなく画面の確認の窓（UI ルール v1.1 4章）。削除の送り方は今までどおり fetcher
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const handleDelete = (id: string) => {
-    if (!confirm("この予算レコードを削除しますか？")) return;
     const fd = new FormData();
     fd.set("intent", "delete");
     fd.set("id", id);
@@ -639,13 +642,8 @@ export default function BudgetManagementPage() {
                       value={newLocId}
                       onChange={setNewLocId}
                     />
-                    <TextField
-                      label="日付"
-                      type="date"
-                      value={newDate}
-                      onChange={setNewDate}
-                      autoComplete="off"
-                    />
+                    {/* 日付欄は共通の部品（iPhone Safari で枠からはみ出さない。UI ルール v1.1 6章・13章） */}
+                    <DateFilter id="budget-new-date" label="日付" value={newDate} onChange={setNewDate} />
                     <TextField
                       label="予算金額（円）"
                       type="number"
@@ -807,7 +805,7 @@ export default function BudgetManagementPage() {
                           tone="critical"
                           variant="plain"
                           size="slim"
-                          onClick={() => handleDelete(item.id)}
+                          onClick={() => setDeletingId(item.id)}
                         >
                           削除
                         </Button>
@@ -845,6 +843,24 @@ export default function BudgetManagementPage() {
           )}
         </Layout>
       </Page>
+      <Modal
+        open={deletingId !== null}
+        onClose={() => setDeletingId(null)}
+        title="予算を削除しますか？"
+        primaryAction={{
+          content: "削除",
+          destructive: true,
+          onAction: () => {
+            if (deletingId) handleDelete(deletingId);
+            setDeletingId(null);
+          },
+        }}
+        secondaryActions={[{ content: "キャンセル", onAction: () => setDeletingId(null) }]}
+      >
+        <Modal.Section>
+          <Text as="p">この日の予算を削除します。元に戻せません。</Text>
+        </Modal.Section>
+      </Modal>
     </PolarisPageWrapper>
   );
 }
