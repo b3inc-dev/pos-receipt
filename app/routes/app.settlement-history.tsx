@@ -186,11 +186,11 @@ export default function SettlementHistoryPage() {
   };
 
   const locationOptions = [
-    { label: "すべてのロケーション", value: "" },
+    { label: "すべての店舗", value: "" },
     ...data.locations.map((row) => ({ label: row.label, value: row.id })),
   ];
   if (data.locationId && !data.locations.some((row) => row.id === data.locationId)) {
-    locationOptions.push({ label: "未登録のロケーション", value: data.locationId });
+    locationOptions.push({ label: "登録されていない店舗", value: data.locationId });
   }
 
   const emptyHeading = hasFilter ? "条件に一致する履歴がありません" : "精算履歴がありません";
@@ -238,7 +238,7 @@ export default function SettlementHistoryPage() {
 
   return (
     <PolarisPageWrapper>
-      <Page title="精算履歴" backAction={{ content: "戻る", onAction: () => navigate("/app" + q) }}>
+      <Page title="精算履歴" backAction={{ content: "ホーム", onAction: () => navigate("/app" + q) }}>
         <div className="AdminHistory">
           <TabGroupBar tabs={SETTLEMENT_TABS} />
           <Layout>
@@ -249,7 +249,7 @@ export default function SettlementHistoryPage() {
                     絞り込み
                   </Text>
                   <Text as="p" tone="subdued">
-                    日付、ロケーション、総売上、純売上、返金を比較できます。実行日時は {data.timeZone} です。
+                    日付、店舗、総売上、純売上、返金を比べられます。実行日時は {data.timeZone} です。
                   </Text>
                   {data.rangeWarning ? <Banner tone="warning">{data.rangeWarning}</Banner> : null}
                   <div className="AdminHistory-filters">
@@ -268,7 +268,7 @@ export default function SettlementHistoryPage() {
                       autoComplete="off"
                     />
                     <Select
-                      label="ロケーション"
+                      label="店舗"
                       options={locationOptions}
                       value={data.locationId}
                       onChange={(value) => handleFilter("locationId", value)}
@@ -300,7 +300,7 @@ export default function SettlementHistoryPage() {
                     headings={[
                       { title: "対象日" },
                       { title: "区分" },
-                      { title: "ロケーション" },
+                      { title: "店舗" },
                       { title: "総売上", alignment: "end" },
                       { title: "純売上", alignment: "end" },
                       { title: "返金", alignment: "end" },

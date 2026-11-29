@@ -263,7 +263,7 @@ export default function SpecialRefundHistoryPage() {
       <Page
         title="調整履歴"
         subtitle="返金方法変更・現金返金・商品券釣銭登録などの履歴です。"
-        backAction={{ content: "戻る", onAction: to("/app") }}
+        backAction={{ content: "ホーム", onAction: to("/app") }}
       >
         <TabGroupBar tabs={SETTLEMENT_TABS} />
         <Layout>

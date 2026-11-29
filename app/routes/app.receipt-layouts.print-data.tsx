@@ -297,7 +297,7 @@ export default function ReceiptLayoutPrintData() {
                   />
                   <ListField
                     label="返金を納金額から引く店（1 行に 1 つ）"
-                    helpText="店の表示名か、Shopify のロケーション ID（数字）を書きます。空なら引きません。"
+                    helpText="店の表示名か、Shopify の店舗の番号（数字）を書きます。空なら引きません。"
                     value={c.refundDeductLocations}
                     onChange={(v) => setCalc({ refundDeductLocations: v })}
                   />

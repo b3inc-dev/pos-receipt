@@ -78,7 +78,7 @@ export async function action({ request }: ActionFunctionArgs) {
   ).filter((id) => activeLocations.some((l) => l.id === id));
   if (selectedLocationIds.length === 0) {
     return Response.json(
-      { ok: false, error: "対象ロケーションを1つ以上選択してください" },
+      { ok: false, error: "店舗を 1 つ以上選んでください" },
       { status: 400 }
     );
   }

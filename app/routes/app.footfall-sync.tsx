@@ -124,7 +124,7 @@ export default function FootfallSyncPage() {
 
           <Layout.AnnotatedSection
             title="見せ合う設定"
-            description="今日を含めた前の 35 日の入店数を、Shopify のロケーションが同じ店どうしで見せ合います。同じ店・同じ日は、あとから入れた数を売上サマリーに出します。POS で入れた数は書き変えないので、オフにすると POS で入れた数だけに戻ります。どちらも相手の数を読むだけで、相手には書きません。"
+            description="今日を含めた前の 35 日の入店数を、Shopify の店舗が同じ店どうしで見せ合います。同じ店・同じ日は、あとから入れた数を売上サマリーに出します。POS で入れた数は書き変えないので、オフにすると POS で入れた数だけに戻ります。どちらも相手の数を読むだけで、相手には書きません。"
           >
             <Card>
               <Form method="post" className="Admin-form">
@@ -190,7 +190,7 @@ export default function FootfallSyncPage() {
                     )}
                     {last.unmatched.length > 0 && (
                       <Text as="p" tone="caution">
-                        このストアに同じロケーションが無いので入れなかった店: {last.unmatched.join("・")}
+                        このストアに同じ店舗が無いので入れなかった店: {last.unmatched.join("・")}
                       </Text>
                     )}
                   </BlockStack>

@@ -347,7 +347,7 @@ export default function BudgetDailyPage() {
           {data.locations.length === 0 ? (
             <Layout.Section>
               <Card>
-                <Text as="p" tone="subdued">使える店舗がありません。Shopify の設定でロケーションを有効にしてください。</Text>
+                <Text as="p" tone="subdued">使える店舗がありません。Shopify の設定で店舗を有効にしてください。</Text>
               </Card>
             </Layout.Section>
           ) : (

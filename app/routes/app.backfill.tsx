@@ -74,7 +74,7 @@ export async function action({ request }: ActionFunctionArgs) {
       where: { shopId: shop.id, shopifyLocationGid: locationId },
       select: { shopifyLocationGid: true, name: true },
     });
-    if (!loc || !/^\d{4}-\d{2}$/.test(month)) return { ok: false, error: "ロケーションと対象月を選んでください。" };
+    if (!loc || !/^\d{4}-\d{2}$/.test(month)) return { ok: false, error: "店舗と対象の月を選んでください。" };
     run = newRun({
       runId: crypto.randomUUID(),
       locationId: loc.shopifyLocationGid,
@@ -310,11 +310,11 @@ export default function BackfillPage() {
               <BlockStack gap="400">
                 <Text variant="headingSm" as="h2">取込設定</Text>
                 {locationOptions.length === 0 ? (
-                  <Text as="p" tone="subdued">ロケーションが登録されていません。先に設定ページでロケーションを同期してください。</Text>
+                  <Text as="p" tone="subdued">店舗が登録されていません。先に「店舗」の画面を開いて、店舗を読み込んでください。</Text>
                 ) : (
                   <>
                     <Select
-                      label="ロケーション"
+                      label="店舗"
                       options={locationOptions}
                       value={selectedLocation}
                       onChange={setSelectedLocation}
