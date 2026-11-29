@@ -154,7 +154,7 @@ export default function ReceiptHistoryPage() {
     <PolarisPageWrapper>
       <Page
         title="領収書発行履歴"
-        backAction={{ content: "戻る", onAction: to("/app") }}
+        backAction={{ content: "ホーム", onAction: to("/app") }}
       >
         <TabGroupBar tabs={RECEIPT_TABS} />
         <Layout>

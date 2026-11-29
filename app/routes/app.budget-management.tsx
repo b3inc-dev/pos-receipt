@@ -549,7 +549,7 @@ export default function BudgetManagementPage() {
     <PolarisPageWrapper>
       <Page
         title="予算管理"
-        backAction={{ content: "戻る", onAction: to("/app") }}
+        backAction={{ content: "ホーム", onAction: to("/app") }}
       >
         {!hasAccess && (
           <Box paddingBlockEnd="400">

@@ -454,7 +454,7 @@ export function ReceiptLayoutEditor({
                 <Text as="p" tone="subdued">58mm・80mmごとの設定を保存できます。実際の用紙幅は印字設定または販売レシート設定で指定してください。</Text>
                 </>}
                 {layout.mode === "code" && !layout.code.includes("/* receipt-managed-paper-start */") ? (
-                  <Text as="p" tone="caution">コードの固定値には下の設定は反映されません。paper変数を参照する項目だけに反映されます。既存コードは自動で上書きしません。</Text>
+                  <Text as="p" tone="caution">コードに直接書いた値には、下の設定は効きません。用紙の値（paper）を使っている所だけに効きます。今のコードは書きかえません。</Text>
                 ) : null}
                 {([
                   ["fontSizePt", "本文の文字サイズ", "pt", 0.5],

@@ -30,6 +30,12 @@ test("下の階層の画面は、画面の中に「←」（Page の backAction�
   }
 });
 
+test("「←」の上の帯の文字は戻り先の画面名にし、「戻る」と書かない（3章）", () => {
+  for (const { name, source } of routes) {
+    assert.equal(/backAction=\{\{\s*content:\s*"戻る"/.test(source), false, `${name} の「←」の帯の文字が「戻る」`);
+  }
+});
+
 test("adminCss に引用符と > を書かない（サーバーで描くと &quot; &gt; になりセレクタが効かない。13章）", () => {
   const start = ui.indexOf("export const adminCss = `") + "export const adminCss = `".length;
   const css = ui.slice(start, ui.indexOf("`;", start));

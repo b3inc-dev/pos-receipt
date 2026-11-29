@@ -238,7 +238,7 @@ export default function SettlementHistoryPage() {
 
   return (
     <PolarisPageWrapper>
-      <Page title="精算履歴" backAction={{ content: "戻る", onAction: () => navigate("/app" + q) }}>
+      <Page title="精算履歴" backAction={{ content: "ホーム", onAction: () => navigate("/app" + q) }}>
         <div className="AdminHistory">
           <TabGroupBar tabs={SETTLEMENT_TABS} />
           <Layout>

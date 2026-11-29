@@ -458,7 +458,7 @@ export default function ChannelBudgetManagementPage() {
 
   return (
     <PolarisPageWrapper>
-      <Page title="チャネル予算" backAction={{ content: "戻る", onAction: to("/app") }}>
+      <Page title="チャネル予算" backAction={{ content: "ホーム", onAction: to("/app") }}>
         {!hasAccess && (
           <Box paddingBlockEnd="400">
             <Banner tone="warning">
