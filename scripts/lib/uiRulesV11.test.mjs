@@ -11,8 +11,7 @@ const routes = readdirSync("app/routes")
 
 // 料金（#41）・お金の直し（#11・#13・#16）の PR が直している画面。その PR が main に入ったら直して、ここから外す（docs/UI_RULES.md の表）
 const OPEN_PR_SCREENS = new Set([
-  "app._index.tsx", "app.budget-management.tsx", "app.budget-template-csv.tsx", "app.channel-budget-management.tsx",
-  "app.channel-budget-template-csv.tsx", "app.diagnostics.tsx", "app.plan.callback.tsx", "app.plan.tsx",
+  "app._index.tsx", "app.diagnostics.tsx", "app.plan.callback.tsx", "app.plan.tsx",
   "app.sales-summary.tsx",
   "app.receipt-print-layout.tsx", "app.settlement-print-layout.tsx",
   // 印字の一本化（#22・#53）が直している画面

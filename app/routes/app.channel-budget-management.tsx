@@ -19,6 +19,7 @@ import {
   Banner,
   Divider,
   Checkbox,
+  Modal,
 } from "@shopify/polaris";
 import { useEffect, useState } from "react";
 import { authenticate } from "../shopify.server";
@@ -397,8 +398,9 @@ export default function ChannelBudgetManagementPage() {
     setNewAmount("");
   };
 
+  // 削除の確認はブラウザの確認でなく画面の確認の窓（UI ルール v1.1 4章）。削除の送り方は今までどおり fetcher
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const handleDelete = (id: string) => {
-    if (!confirm("このチャネル予算を削除しますか？")) return;
     const fd = new FormData();
     fd.set("intent", "delete");
     fd.set("id", id);
@@ -660,7 +662,7 @@ export default function ChannelBudgetManagementPage() {
                         tone="critical"
                         variant="plain"
                         disabled={!hasAccess}
-                        onClick={() => handleDelete(row.id)}
+                        onClick={() => setDeletingId(row.id)}
                       >
                         削除
                       </Button>
@@ -687,6 +689,24 @@ export default function ChannelBudgetManagementPage() {
           </Layout.Section>
         </Layout>
       </Page>
+      <Modal
+        open={deletingId !== null}
+        onClose={() => setDeletingId(null)}
+        title="チャネル予算を削除しますか？"
+        primaryAction={{
+          content: "削除",
+          destructive: true,
+          onAction: () => {
+            if (deletingId) handleDelete(deletingId);
+            setDeletingId(null);
+          },
+        }}
+        secondaryActions={[{ content: "キャンセル", onAction: () => setDeletingId(null) }]}
+      >
+        <Modal.Section>
+          <Text as="p">この日のチャネル予算を削除します。元に戻せません。</Text>
+        </Modal.Section>
+      </Modal>
     </PolarisPageWrapper>
   );
 }
