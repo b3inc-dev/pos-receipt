@@ -137,7 +137,7 @@ function SettlementModal() {
           })
           .catch(() => {});
       })
-      .catch((e) => setLocationLoadError(toUserMessage(e?.message) || "店舗を読み込めませんでした。少し待ってから、もう一度開いてください。"))
+      .catch((e) => setLocationLoadError(toUserMessage(e?.message) || "ロケーションを読み込めませんでした。少し待ってから、もう一度開いてください。"))
       .finally(() => setLoading(false));
   }, []);
 
@@ -580,7 +580,7 @@ function MainView({
                           setLocMenuOpen((v) => !v);
                         }}
                       >
-                        {selectedLocation?.locationName ?? "店舗を選ぶ"} ▾
+                        {selectedLocation?.locationName ?? "ロケーションを選ぶ"} ▾
                       </s-button>
                     ) : selectedLocation ? (
                       <s-text type="strong">{selectedLocation.locationName}</s-text>
@@ -588,7 +588,7 @@ function MainView({
                       /* 読み込み中・失敗は下の帯（LoadingNotice）に出す。ここは空けておく */
                       <s-text> </s-text>
                     ) : (
-                      <s-text color="subdued">店舗が見つかりません</s-text>
+                      <s-text color="subdued">ロケーションが見つかりません</s-text>
                     )}
                   </s-box>
                   <s-stack direction="inline" gap="small" alignItems="center" justifyContent="end" style={{ flex: "0 0 auto" }}>

@@ -1052,7 +1052,7 @@ function SpecialRefundConfirmModal({ title, message, loading, onExecute, onCance
         onClick={onCancel}
         disabled={loading}
       >
-        やめる
+        キャンセル
       </s-button>
       <s-button slot="primary-action" onClick={onExecute} disabled={loading || !message}>
         {loading ? "処理中…" : title?.action || "実行する"}
