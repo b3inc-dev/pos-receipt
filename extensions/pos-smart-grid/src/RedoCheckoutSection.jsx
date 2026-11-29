@@ -169,7 +169,7 @@ export function RedoCheckoutSection({ order, canRedoToCart, canRedoAsDraft, busy
             <s-box paddingBlockStart="small-300">
               <s-stack direction="inline" gap="small">
                 <s-button variant="secondary" onClick={cancel}>
-                  やめる
+                  キャンセル
                 </s-button>
                 <s-button variant="primary" onClick={handleAdd} disabled={disabled}>
                   入れる
@@ -187,7 +187,7 @@ export function RedoCheckoutSection({ order, canRedoToCart, canRedoAsDraft, busy
             <s-box paddingBlockStart="small-300">
               <s-stack direction="inline" gap="small">
                 <s-button variant="secondary" onClick={cancel}>
-                  やめる
+                  キャンセル
                 </s-button>
                 <s-button variant="primary" onClick={handleDraftCreate} disabled={disabled}>
                   作成する

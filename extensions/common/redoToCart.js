@@ -74,7 +74,7 @@ export async function applyRedoCartPlan(cart, plan, onProgress) {
       continue;
     }
     if (!uuid) {
-      // 在庫切れの確認で「やめる」を選んだ
+      // 在庫切れの確認で「キャンセル」を選んだ
       skipped.push(line.title);
       continue;
     }

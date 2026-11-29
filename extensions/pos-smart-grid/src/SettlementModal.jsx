@@ -137,7 +137,7 @@ function SettlementModal() {
           })
           .catch(() => {});
       })
-      .catch((e) => setLocationLoadError(toUserMessage(e?.message) || "ロケーションの取得に失敗しました"))
+      .catch((e) => setLocationLoadError(toUserMessage(e?.message) || "ロケーションを読み込めませんでした。少し待ってから、もう一度開いてください。"))
       .finally(() => setLoading(false));
   }, []);
 
@@ -1071,7 +1071,7 @@ function PreviewView({
                     確定したあとに数が変わりました（今の総売上 ¥{Number(preview.liveTotal ?? 0).toLocaleString()}）。再確定すると今の数で確定し直し、前の確定値は履歴に残ります。
                   </s-text>
                   <s-button onClick={onReconfirm} disabled={loading}>
-                    {loading ? "再確定中.." : "今の数で再確定する"}
+                    {loading ? "再確定中…" : "今の数で再確定する"}
                   </s-button>
                 </s-stack>
               ) : null}
@@ -1190,7 +1190,7 @@ function SettlementIssueConfirmView({ preview, isInspection, loading, error, onE
           leftLabel="戻る"
           onLeft={onBack}
           leftDisabled={loading}
-          rightLabel={loading ? "発行中.." : "発行する"}
+          rightLabel={loading ? "発行中…" : "発行する"}
           onRight={onExecute}
           rightTone="success"
           rightDisabled={loading || !preview}
@@ -1339,7 +1339,7 @@ function DoneView({ result, isInspection, targetDateYmd, onBack }) {
           leftLabel="閉じる"
           onLeft={onBack}
           leftDisabled={print.printBusy}
-          rightLabel={settlementId ? (print.printBusy ? "印刷中.." : "レシートを印刷する") : undefined}
+          rightLabel={settlementId ? (print.printBusy ? "印刷中…" : "レシートを印刷する") : undefined}
           onRight={settlementId ? () => print.runPrint(false) : undefined}
           rightTone="success"
           rightDisabled={print.printBusy}
@@ -1412,7 +1412,7 @@ function HistoryDetailView({ item, storeName, onBack }) {
           leftLabel="戻る"
           onLeft={onBack}
           leftDisabled={print.printBusy}
-          rightLabel={canPrint ? (print.printBusy ? "印刷中.." : "レシートを印刷する") : undefined}
+          rightLabel={canPrint ? (print.printBusy ? "印刷中…" : "レシートを印刷する") : undefined}
           onRight={canPrint ? () => print.runPrint(false) : undefined}
           rightTone="success"
           rightDisabled={print.printBusy}
