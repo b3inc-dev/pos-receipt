@@ -13,8 +13,8 @@ const routes = readdirSync("app/routes")
 const OPEN_PR_SCREENS = new Set([
   "app._index.tsx", "app.budget-management.tsx", "app.budget-template-csv.tsx", "app.channel-budget-management.tsx",
   "app.channel-budget-template-csv.tsx", "app.diagnostics.tsx", "app.plan.callback.tsx", "app.plan.tsx",
-  "app.sales-summary.tsx", "app.print-settings.tsx",
-  "app.receipt-print-layout.tsx", "app.settlement-print-layout.tsx", "app.settlement-settings.tsx",
+  "app.sales-summary.tsx",
+  "app.receipt-print-layout.tsx", "app.settlement-print-layout.tsx",
   // 印字の一本化（#22・#53）が直している画面
   "app.location-profiles.tsx", "app.settlement-history.tsx",
 ]);
@@ -80,6 +80,8 @@ test("自前の日付欄は共通の CSS（Admin-input）を付ける（6章・1
 const SAVE_BAR_SCREENS = [
   "app.budget-settings.tsx", "app.general-settings.tsx", "app.loyalty-settings.tsx", "app.special-refund-settings.tsx",
   "app.voucher-settings.tsx", "app.sales-receipt-settings.tsx", "app.receipt-template.tsx",
+  // 2026-11-29 に保存の帯へ移した（docs/UI_INVENTORY.md）
+  "app.settlement-settings.tsx", "app.settlement-calc-settings.tsx", "app.print-settings.tsx",
 ];
 
 test("設定の画面は Shopify の保存の帯で保存し、画面の上に保存ボタンを置かない（7章）", () => {

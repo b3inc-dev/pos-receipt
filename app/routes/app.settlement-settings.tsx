@@ -2,7 +2,7 @@
  * /app/settlement-settings — 精算設定（要件 §5）
  */
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { useLoaderData, useSubmit, useLocation, useNavigate } from "react-router";
+import { useActionData, useLoaderData, useSubmit, useLocation } from "react-router";
 import {
   Page,
   Layout,
@@ -10,9 +10,7 @@ import {
   Text,
   TextField,
   Checkbox,
-  Button,
   BlockStack,
-  Banner,
   InlineStack,
   Select,
 } from "@shopify/polaris";
@@ -28,6 +26,9 @@ import {
   type SettlementSettings,
 } from "../utils/appSettings.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
+import { AdminIntro, SuccessToast, useGuardedNavigate } from "../components/admin-ui";
+import { StateSaveForm } from "../components/StateSaveForm";
+import { isInhouseMode } from "../utils/planFeatures.server";
 import { TabGroupBar, SETTLEMENT_TABS } from "../components/TabGroupBar";
 
 const LOCATIONS_QUERY = `#graphql
@@ -49,21 +50,21 @@ const TAX_ROUNDING_OPTIONS = [
 ];
 const REFUND_AGGREGATION_MODE_OPTIONS = [
   {
-    label: "注文の売上ロケーションに計上（GAS準拠・デフォルト）",
+    label: "注文を売った店舗に載せる（初めの設定）",
     value: "order_transaction",
   },
   {
-    label: "返金処理のPOSロケーションに計上（他店での返品を返品店に集計）",
+    label: "返金した POS の店舗に載せる（ほかの店で売った商品の返品は、返品を受けた店舗に載せる）",
     value: "refund_transaction_pos_location",
   },
 ];
 const NON_POS_REFUND_FALLBACK_OPTIONS = [
   {
-    label: "注文の売上ロケーションにフォールバック",
+    label: "注文を売った店舗に載せる",
     value: "order_retail_location",
   },
   {
-    label: "POS精算から除外（どの店にも載せない）",
+    label: "どの店舗の精算にも載せない",
     value: "exclude",
   },
 ];
@@ -91,7 +92,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
   });
   const nonPosRefundTargetLocationGid = nonPosLoc?.shopifyLocationGid ?? "";
 
-  return { settings, locations, nonPosRefundTargetLocationGid };
+  // 開発向けの欄（項目の並び順・前のギフトカードの数え方）は、自社用では「詳しい設定」に畳み、公開アプリでは出さない。
+  // ただし公開アプリでも初めの値から変えてある店には出す（戻せなくならないように）。送る中身は同じ
+  const showAdvanced =
+    isInhouseMode() ||
+    settings.legacyGiftCardAggregationEnabled === true ||
+    (settings.settlementFieldOrderJson ?? "[]") !== "[]" ||
+    (settings.paymentSectionOrderJson ?? "[]") !== "[]";
+
+  return { settings, locations, nonPosRefundTargetLocationGid, showAdvanced };
 }
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -184,18 +193,19 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function SettlementSettingsPage() {
-  const { settings: initial, locations, nonPosRefundTargetLocationGid: initialTarget } =
+  const { settings: initial, locations, nonPosRefundTargetLocationGid: initialTarget, showAdvanced } =
     useLoaderData<typeof loader>();
   const submit = useSubmit();
+  const actionData = useActionData<{ ok?: boolean }>();
   const location = useLocation();
-  const navigate = useNavigate();
+  // 「←」とタブは、未保存の変更があれば Shopify の確認を出してから移る（UI ルール v1.1 7章）
+  const navigate = useGuardedNavigate();
   const q = location.search || "";
-  const [saved, setSaved] = useState(false);
   const [form, setForm] = useState<SettlementSettings>({ ...initial });
   const [nonPosTargetGid, setNonPosTargetGid] = useState(initialTarget);
 
   const nonPosLocationOptions = [
-    { label: "未設定（フォールバック設定に従う）", value: "" },
+    { label: "選ばない（下の決まりに従う）", value: "" },
     ...locations.map((l) => ({ label: l.name, value: l.id })),
   ];
 
@@ -208,8 +218,6 @@ export default function SettlementSettingsPage() {
     const targetLoc = locations.find((l) => l.id === nonPosTargetGid);
     fd.set("nonPosRefundTargetLocationName", targetLoc?.name ?? "");
     submit(fd, { method: "post" });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
   };
 
   const set = <K extends keyof SettlementSettings>(key: K, value: SettlementSettings[K]) => {
@@ -221,134 +229,149 @@ export default function SettlementSettingsPage() {
       <Page
         title="精算設定"
         backAction={{ content: "ホーム", onAction: () => navigate("/app" + q) }}
-        primaryAction={{ content: "保存", onAction: handleSave }}
       >
         <TabGroupBar tabs={SETTLEMENT_TABS} />
-        <Layout>
-          {saved && <Layout.Section><Banner tone="success">保存しました。</Banner></Layout.Section>}
-          <Layout.Section>
-            <Banner tone="info">精算レシート・点検レシートの表題・表示項目・項目名・税表示・再処理を設定します。</Banner>
-          </Layout.Section>
+        {/* 保存は Shopify の保存の帯（値が保存したときと違うときだけ「破棄」「保存」）。画面の中に保存ボタンを置かない（UI ルール v1.1 7章）。
+            返金を載せる店舗（nonPosTargetGid）も同じ帯で一緒に保存する */}
+        <StateSaveForm values={{ form, nonPosTargetGid }} onSave={handleSave} onDiscard={(saved) => {
+            setForm(saved.form);
+            setNonPosTargetGid(saved.nonPosTargetGid);
+          }}
+          result={actionData}
+        >
+          <Layout>
+            {/* 保存の成功はトーストで出し、保存のたびに出す（UI ルール v1.1 7章） */}
+            <SuccessToast message={actionData?.ok ? "保存しました" : null} trigger={actionData} />
+            <Layout.Section>
+              <AdminIntro><p>精算レシート・点検レシートの表題、出す項目と名前、税の出し方、返金をどの店舗の精算に載せるかを決めます。</p></AdminIntro>
+            </Layout.Section>
 
-          <Layout.AnnotatedSection title="精算レシート基本" description="§5.2.1">
-            <Card>
-              <BlockStack gap="400">
-                <TextField label="精算レシートの表題" value={form.settlementReceiptTitle} onChange={(v) => set("settlementReceiptTitle", v)} autoComplete="off" />
-                <TextField label="点検レシートの表題" value={form.inspectionReceiptTitle} onChange={(v) => set("inspectionReceiptTitle", v)} autoComplete="off" />
-                <TextField label="精算メモデフォルト" value={form.defaultSettlementNote} onChange={(v) => set("defaultSettlementNote", v)} autoComplete="off" />
-                <TextField label="点検メモデフォルト" value={form.defaultInspectionNote} onChange={(v) => set("defaultInspectionNote", v)} autoComplete="off" />
-              </BlockStack>
-            </Card>
-          </Layout.AnnotatedSection>
+            <Layout.AnnotatedSection title="表題とメモ" description="レシートのいちばん上の表題と、初めから入れておくメモです。">
+              <Card>
+                <BlockStack gap="400">
+                  <TextField label="精算レシートの表題" value={form.settlementReceiptTitle} onChange={(v) => set("settlementReceiptTitle", v)} autoComplete="off" />
+                  <TextField label="点検レシートの表題" value={form.inspectionReceiptTitle} onChange={(v) => set("inspectionReceiptTitle", v)} autoComplete="off" />
+                  <TextField label="精算のメモ（初めの値）" value={form.defaultSettlementNote} onChange={(v) => set("defaultSettlementNote", v)} autoComplete="off" />
+                  <TextField label="点検のメモ（初めの値）" value={form.defaultInspectionNote} onChange={(v) => set("defaultInspectionNote", v)} autoComplete="off" />
+                </BlockStack>
+              </Card>
+            </Layout.AnnotatedSection>
 
-          <Layout.AnnotatedSection title="表示項目 ON/OFF" description="§5.2.2">
-            <Card>
-              <BlockStack gap="200">
-                <InlineStack gap="400" wrap>
-                  <Checkbox label="合計" checked={form.showTotal} onChange={(v) => set("showTotal", v)} />
-                  <Checkbox label="売上" checked={form.showNetSales} onChange={(v) => set("showNetSales", v)} />
-                  <Checkbox label="税" checked={form.showTax} onChange={(v) => set("showTax", v)} />
-                  <Checkbox label="値引" checked={form.showDiscounts} onChange={(v) => set("showDiscounts", v)} />
-                  <Checkbox label="ポイント利用額" checked={form.showLoyaltyUsage} onChange={(v) => set("showLoyaltyUsage", v)} />
-                  <Checkbox label="注文数" checked={form.showOrderCount} onChange={(v) => set("showOrderCount", v)} />
-                  <Checkbox label="返品数" checked={form.showRefundCount} onChange={(v) => set("showRefundCount", v)} />
-                  <Checkbox label="商品数" checked={form.showItemCount} onChange={(v) => set("showItemCount", v)} />
-                  <Checkbox label="支払セクション" checked={form.showPaymentSections} onChange={(v) => set("showPaymentSections", v)} />
-                  <Checkbox label="商品券おつり" checked={form.showVoucherChange} onChange={(v) => set("showVoucherChange", v)} />
-                  <Checkbox label="基準日時" checked={form.showAsOf} onChange={(v) => set("showAsOf", v)} />
-                  <Checkbox label="期間ラベル" checked={form.showPeriodLabel} onChange={(v) => set("showPeriodLabel", v)} />
-                  <Checkbox label="ロケーションラベル" checked={form.showLocationLabel} onChange={(v) => set("showLocationLabel", v)} />
-                </InlineStack>
-              </BlockStack>
-            </Card>
-          </Layout.AnnotatedSection>
+            <Layout.AnnotatedSection title="レシートに出す項目" description="チェックを外した項目は、精算・点検レシートに出しません。">
+              <Card>
+                <BlockStack gap="200">
+                  <InlineStack gap="400" wrap>
+                    <Checkbox label="合計" checked={form.showTotal} onChange={(v) => set("showTotal", v)} />
+                    <Checkbox label="売上" checked={form.showNetSales} onChange={(v) => set("showNetSales", v)} />
+                    <Checkbox label="税" checked={form.showTax} onChange={(v) => set("showTax", v)} />
+                    <Checkbox label="値引" checked={form.showDiscounts} onChange={(v) => set("showDiscounts", v)} />
+                    <Checkbox label="ポイント利用額" checked={form.showLoyaltyUsage} onChange={(v) => set("showLoyaltyUsage", v)} />
+                    <Checkbox label="注文数" checked={form.showOrderCount} onChange={(v) => set("showOrderCount", v)} />
+                    <Checkbox label="返品数" checked={form.showRefundCount} onChange={(v) => set("showRefundCount", v)} />
+                    <Checkbox label="商品数" checked={form.showItemCount} onChange={(v) => set("showItemCount", v)} />
+                    <Checkbox label="支払方法ごとの欄" checked={form.showPaymentSections} onChange={(v) => set("showPaymentSections", v)} />
+                    <Checkbox label="商品券釣銭" checked={form.showVoucherChange} onChange={(v) => set("showVoucherChange", v)} />
+                    <Checkbox label="基準日時" checked={form.showAsOf} onChange={(v) => set("showAsOf", v)} />
+                    <Checkbox label="期間" checked={form.showPeriodLabel} onChange={(v) => set("showPeriodLabel", v)} />
+                    <Checkbox label="店舗名" checked={form.showLocationLabel} onChange={(v) => set("showLocationLabel", v)} />
+                  </InlineStack>
+                </BlockStack>
+              </Card>
+            </Layout.AnnotatedSection>
 
-          <Layout.AnnotatedSection title="項目表示名" description="§5.2.3">
-            <Card>
-              <BlockStack gap="400">
-                <TextField label="合計" value={form.labelTotal} onChange={(v) => set("labelTotal", v)} autoComplete="off" />
-                <TextField label="売上" value={form.labelNetSales} onChange={(v) => set("labelNetSales", v)} autoComplete="off" />
-                <TextField label="税" value={form.labelTax} onChange={(v) => set("labelTax", v)} autoComplete="off" />
-                <TextField label="値引" value={form.labelDiscounts} onChange={(v) => set("labelDiscounts", v)} autoComplete="off" />
-                <TextField label="ポイント利用額" value={form.labelLoyaltyUsage} onChange={(v) => set("labelLoyaltyUsage", v)} autoComplete="off" />
-                <TextField label="注文数" value={form.labelOrderCount} onChange={(v) => set("labelOrderCount", v)} autoComplete="off" />
-                <TextField label="返品数" value={form.labelRefundCount} onChange={(v) => set("labelRefundCount", v)} autoComplete="off" />
-                <TextField label="商品数" value={form.labelItemCount} onChange={(v) => set("labelItemCount", v)} autoComplete="off" />
-                <TextField label="商品券おつり" value={form.labelVoucherChange} onChange={(v) => set("labelVoucherChange", v)} autoComplete="off" />
-                <TextField label="項目順 JSON" value={form.settlementFieldOrderJson} onChange={(v) => set("settlementFieldOrderJson", v)} helpText="§5.2.4" autoComplete="off" />
-                <TextField label="支払セクション順 JSON" value={form.paymentSectionOrderJson} onChange={(v) => set("paymentSectionOrderJson", v)} autoComplete="off" />
-              </BlockStack>
-            </Card>
-          </Layout.AnnotatedSection>
+            <Layout.AnnotatedSection title="項目の名前" description="レシートに出す項目の名前を変えられます。">
+              <Card>
+                <BlockStack gap="400">
+                  <TextField label="合計" value={form.labelTotal} onChange={(v) => set("labelTotal", v)} autoComplete="off" />
+                  <TextField label="売上" value={form.labelNetSales} onChange={(v) => set("labelNetSales", v)} autoComplete="off" />
+                  <TextField label="税" value={form.labelTax} onChange={(v) => set("labelTax", v)} autoComplete="off" />
+                  <TextField label="値引" value={form.labelDiscounts} onChange={(v) => set("labelDiscounts", v)} autoComplete="off" />
+                  <TextField label="ポイント利用額" value={form.labelLoyaltyUsage} onChange={(v) => set("labelLoyaltyUsage", v)} autoComplete="off" />
+                  <TextField label="注文数" value={form.labelOrderCount} onChange={(v) => set("labelOrderCount", v)} autoComplete="off" />
+                  <TextField label="返品数" value={form.labelRefundCount} onChange={(v) => set("labelRefundCount", v)} autoComplete="off" />
+                  <TextField label="商品数" value={form.labelItemCount} onChange={(v) => set("labelItemCount", v)} autoComplete="off" />
+                  <TextField label="商品券釣銭" value={form.labelVoucherChange} onChange={(v) => set("labelVoucherChange", v)} autoComplete="off" />
+                </BlockStack>
+              </Card>
+            </Layout.AnnotatedSection>
 
-          <Layout.AnnotatedSection
-            title="返金の計上ロケーション"
-            description="日次精算に載せる返金の帰属先ロケーションを設定します。"
-          >
-            <Card>
-              <BlockStack gap="400">
-                <Select
-                  label="返金の計上モード"
-                  options={REFUND_AGGREGATION_MODE_OPTIONS}
-                  value={form.refundAggregationLocationMode}
-                  onChange={(v) =>
-                    set("refundAggregationLocationMode", v as SettlementSettings["refundAggregationLocationMode"])
-                  }
-                  helpText="「注文の売上ロケーション基準」は GAS と同じ動作です。「返金処理のPOSロケーション基準」は返品を処理した店舗の精算に返金を計上します。"
-                />
-                <Select
-                  label="POSロケーション以外の返金の計上先"
-                  options={nonPosLocationOptions}
-                  value={nonPosTargetGid}
-                  onChange={setNonPosTargetGid}
-                  helpText="管理画面からの返金など、POSロケーションが付かない返金の計上先を指定します。ショップ内で1店舗のみ設定可。未設定の場合は下のフォールバック設定に従います。"
-                />
-                <Select
-                  label="POSロケーション以外の返金（計上先未設定時のフォールバック）"
-                  options={NON_POS_REFUND_FALLBACK_OPTIONS}
-                  value={form.nonPosRefundFallbackMode}
-                  onChange={(v) =>
-                    set("nonPosRefundFallbackMode", v as SettlementSettings["nonPosRefundFallbackMode"])
-                  }
-                  helpText="計上先ロケーションが未設定の場合のみ適用されます。"
-                />
-              </BlockStack>
-            </Card>
-          </Layout.AnnotatedSection>
+            <Layout.AnnotatedSection
+              title="返金を載せる店舗"
+              description="日次精算で、返金をどの店舗の精算に載せるかを決めます。"
+            >
+              <Card>
+                <BlockStack gap="400">
+                  <Select
+                    label="返金の載せ方"
+                    options={REFUND_AGGREGATION_MODE_OPTIONS}
+                    value={form.refundAggregationLocationMode}
+                    onChange={(v) =>
+                      set("refundAggregationLocationMode", v as SettlementSettings["refundAggregationLocationMode"])
+                    }
+                  />
+                  <Select
+                    label="POS 以外の返金を載せる店舗"
+                    options={nonPosLocationOptions}
+                    value={nonPosTargetGid}
+                    onChange={setNonPosTargetGid}
+                    helpText="管理画面からの返金など、POS の店舗が付かない返金を載せる店舗です。選べるのは 1 店舗だけです。"
+                  />
+                  <Select
+                    label="POS 以外の返金で、上の店舗を選んでいないとき"
+                    options={NON_POS_REFUND_FALLBACK_OPTIONS}
+                    value={form.nonPosRefundFallbackMode}
+                    onChange={(v) =>
+                      set("nonPosRefundFallbackMode", v as SettlementSettings["nonPosRefundFallbackMode"])
+                    }
+                  />
+                </BlockStack>
+              </Card>
+            </Layout.AnnotatedSection>
 
-          <Layout.AnnotatedSection title="税・再処理・非対応プリンタ時" description="§5.2.5, §5.2.6, §5.2.7">
-            <Card>
-              <BlockStack gap="400">
-                <Select label="税表示" options={TAX_DISPLAY_OPTIONS} value={form.taxDisplayMode} onChange={(v) => set("taxDisplayMode", v as SettlementSettings["taxDisplayMode"])} />
-                <Select label="税丸め" options={TAX_ROUNDING_OPTIONS} value={form.taxRoundingMode} onChange={(v) => set("taxRoundingMode", v as SettlementSettings["taxRoundingMode"])} />
-                <TextField
-                  label="消費税率（%）"
-                  type="number"
-                  value={String(form.taxRatePercent ?? 10)}
-                  onChange={(v) => set("taxRatePercent", Math.min(100, Math.max(0, Number(v) || 10)))}
-                  autoComplete="off"
-                  helpText="精算時の税・純売上算出に使用。例: 10"
-                />
-                <Checkbox label="最新精算の再計算を許可" checked={form.allowRecalculateLatestSettlement} onChange={(v) => set("allowRecalculateLatestSettlement", v)} />
-                <Checkbox label="精算の再印字を許可" checked={form.allowReprintSettlement} onChange={(v) => set("allowReprintSettlement", v)} />
-                <Checkbox label="手動で対象日を指定可能" checked={form.allowManualTargetDate} onChange={(v) => set("allowManualTargetDate", v)} />
-                <Banner tone="warning">
-                  精算・点検のために Shopify に注文は作りません。印刷し直すときは、発行したときの金額を使います。
-                </Banner>
-                <Checkbox
-                  label="旧ギフトカード API 集計（検証用・既定 OFF）"
-                  checked={form.legacyGiftCardAggregationEnabled === true}
-                  onChange={(v) => set("legacyGiftCardAggregationEnabled", v)}
-                  helpText="既定は OFF。ON のときのみ、精算対象日ごとに Shopify ギフトカード API でその日に作られたカードのうち、当日 POS 注文にまだ載っていない分を「商品券」に加算します（read_gift_cards が必要）。注文に紐づかないカードはギフトカードの note に「LOC:店名」が必要です。"
-                />
-              </BlockStack>
-            </Card>
-          </Layout.AnnotatedSection>
+            <Layout.AnnotatedSection title="税と精算のやり直し" description="税の出し方と、精算をやり直したり印刷し直したりできるかを決めます。">
+              <Card>
+                <BlockStack gap="400">
+                  <Select label="税の表示" options={TAX_DISPLAY_OPTIONS} value={form.taxDisplayMode} onChange={(v) => set("taxDisplayMode", v as SettlementSettings["taxDisplayMode"])} />
+                  <Select label="税の端数" options={TAX_ROUNDING_OPTIONS} value={form.taxRoundingMode} onChange={(v) => set("taxRoundingMode", v as SettlementSettings["taxRoundingMode"])} />
+                  <TextField
+                    label="消費税率（%）"
+                    type="number"
+                    value={String(form.taxRatePercent ?? 10)}
+                    onChange={(v) => set("taxRatePercent", Math.min(100, Math.max(0, Number(v) || 10)))}
+                    autoComplete="off"
+                    helpText="精算の税と純売上の計算に使います。例: 10"
+                  />
+                  <Checkbox label="最新の精算を計算し直せる" checked={form.allowRecalculateLatestSettlement} onChange={(v) => set("allowRecalculateLatestSettlement", v)} />
+                  <Checkbox label="精算を印刷し直せる" checked={form.allowReprintSettlement} onChange={(v) => set("allowReprintSettlement", v)} />
+                  <Checkbox label="精算する日を選べる" checked={form.allowManualTargetDate} onChange={(v) => set("allowManualTargetDate", v)} />
+                  <Text as="p" tone="subdued">
+                    精算・点検のために Shopify に注文は作りません。印刷し直すときは、発行したときの金額を使います。
+                  </Text>
+                </BlockStack>
+              </Card>
+            </Layout.AnnotatedSection>
 
-          <Layout.Section>
-            <InlineStack align="end"><Button variant="primary" onClick={handleSave}>保存</Button></InlineStack>
-          </Layout.Section>
-        </Layout>
+            {/* 開発向けの欄。自社用では「詳しい設定」に畳み、公開アプリでは（初めの値のままなら）出さない。
+                画面に出さないときも値は form に残り、今までどおり送る */}
+            {showAdvanced ? (
+              <Layout.AnnotatedSection title="詳しい設定" description="ふつうは変えなくてかまいません。">
+                <Card>
+                  <BlockStack gap="400">
+                    <TextField label="項目の並び順（JSON）" value={form.settlementFieldOrderJson} onChange={(v) => set("settlementFieldOrderJson", v)} autoComplete="off" />
+                    <TextField label="支払方法の欄の並び順（JSON）" value={form.paymentSectionOrderJson} onChange={(v) => set("paymentSectionOrderJson", v)} autoComplete="off" />
+                    {/* この名前はエラーの文（settlementUpstreamPage.server.ts・settlementCalcSettings.ts）からも呼んでいるので変えない */}
+                    <Checkbox
+                      label="旧ギフトカード API 集計（検証用・既定 OFF）"
+                      checked={form.legacyGiftCardAggregationEnabled === true}
+                      onChange={(v) => set("legacyGiftCardAggregationEnabled", v)}
+                      helpText="オンにすると、その日に作られたギフトカードのうち、その日の POS の注文に載っていない分を「商品券」に足します。注文に紐づかないカードは、ギフトカードのメモに「LOC:店名」が要ります。ふだんはオフのままにします。"
+                    />
+                  </BlockStack>
+                </Card>
+              </Layout.AnnotatedSection>
+            ) : null}
+          </Layout>
+        </StateSaveForm>
       </Page>
     </PolarisPageWrapper>
   );
