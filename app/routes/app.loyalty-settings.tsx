@@ -4,7 +4,7 @@
  */
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { useActionData, useLoaderData, useSubmit, useLocation } from "react-router";
-import { SuccessToast, AdminIntro, useGuardedNavigate } from "../components/admin-ui";
+import { SuccessToast, AdminIntro, StatusBanner, useGuardedNavigate } from "../components/admin-ui";
 import { StateSaveForm } from "../components/StateSaveForm";
 import {
   Page,
@@ -15,7 +15,6 @@ import {
   Checkbox,
   Button,
   BlockStack,
-  Banner,
   InlineStack,
   Select,
 } from "@shopify/polaris";
@@ -36,10 +35,10 @@ import { SystemPageNav } from "../components/SystemPageNav";
 
 const SOURCE_TYPE_OPTIONS: { label: string; value: LoyaltyUsageSourceType }[] = [
   { label: "使用しない", value: "manual_off" },
-  { label: "割引コードのプレフィックスで判定", value: "discount_code_prefix" },
-  { label: "注文メタフィールド", value: "order_metafield" },
-  { label: "注文属性", value: "order_attribute" },
-  { label: "アプリ独自イベント", value: "custom_app_event" },
+  { label: "割引コードの頭の文字で見分ける", value: "discount_code_prefix" },
+  { label: "注文のメタフィールド", value: "order_metafield" },
+  { label: "注文の属性", value: "order_attribute" },
+  { label: "ほかのアプリの記録", value: "custom_app_event" },
 ];
 
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -172,18 +171,18 @@ export default function LoyaltySettingsPage() {
             <SuccessToast message={actionData?.ok ? "保存しました" : null} trigger={actionData} />
             {actionData?.ok === false && actionData.error && (
               <Layout.Section>
-                <Banner tone="critical">保存していません。{actionData.error}</Banner>
+                <StatusBanner tone="critical" heading="保存できませんでした">{actionData.error}</StatusBanner>
               </Layout.Section>
             )}
 
             <Layout.Section>
               {/* 画面全体の説明は AdminIntro（1〜2文）。お知らせ枠は1画面に1つまでにする（2章・5章） */}
-              <AdminIntro><p>精算・売上サマリーで表示する「ポイント利用額」の表示名と抽出方法を設定します。特定のポイントアプリに依存せず、割引コードのプレフィックスやメタフィールドで判定できます。</p></AdminIntro>
+              <AdminIntro><p>精算・売上サマリーに出す「ポイント利用額」の名前と、どの割引をポイント利用額に数えるかを決めます。</p></AdminIntro>
             </Layout.Section>
 
             <Layout.AnnotatedSection
-              title="ポイント利用額の有無・表示名"
-              description="機能を有効にすると、精算・サマリーにポイント利用額が表示されます。"
+              title="ポイント利用額と表示名"
+              description="オンにすると、精算・売上サマリーにポイント利用額を出します。"
             >
               <Card>
                 <BlockStack gap="400">
@@ -196,65 +195,9 @@ export default function LoyaltySettingsPage() {
                     label="表示名"
                     value={form.loyaltyUsageDisplayLabel}
                     onChange={(v) => set("loyaltyUsageDisplayLabel", v)}
-                    helpText="精算レシート・売上サマリーで表示するラベル（例: ポイント利用額）"
+                    helpText="精算レシート・売上サマリーに出す名前です（例: ポイント利用額）。"
                     autoComplete="off"
                   />
-                </BlockStack>
-              </Card>
-            </Layout.AnnotatedSection>
-
-            <Layout.AnnotatedSection
-              title="抽出元（source_type）"
-              description="どこからポイント利用額を取得するか。MVP では「使用しない」または「割引コードのプレフィックス」を推奨します。"
-            >
-              <Card>
-                <BlockStack gap="400">
-                  <Select
-                    label="抽出元"
-                    options={SOURCE_TYPE_OPTIONS}
-                    value={form.loyaltyUsageSourceType}
-                    onChange={(v) => set("loyaltyUsageSourceType", v as LoyaltyUsageSourceType)}
-                  />
-                  {form.loyaltyUsageSourceType === "discount_code_prefix" && (
-                    <TextField
-                      label="割引コードのプレフィックス（カンマ区切り）"
-                      value={prefixText}
-                      onChange={setPrefixText}
-                      helpText="この欄は今は精算に使われていません。精算で数える割引は下の「精算のポイント利用額に数える割引」で決めます。"
-                      autoComplete="off"
-                    />
-                  )}
-                  {(form.loyaltyUsageSourceType === "order_metafield" || form.loyaltyUsageSourceType === "order_attribute") && (
-                    <BlockStack gap="300">
-                      <TextField
-                        label="メタフィールド namespace（order_metafield 時）"
-                        value={form.loyaltyUsageOrderMetafieldNamespace ?? ""}
-                        onChange={(v) => set("loyaltyUsageOrderMetafieldNamespace", v || null)}
-                        autoComplete="off"
-                      />
-                      <TextField
-                        label="メタフィールド key（order_metafield 時）"
-                        value={form.loyaltyUsageOrderMetafieldKey ?? ""}
-                        onChange={(v) => set("loyaltyUsageOrderMetafieldKey", v || null)}
-                        autoComplete="off"
-                      />
-                      <TextField
-                        label="注文属性の key（order_attribute 時）"
-                        value={form.loyaltyUsageOrderAttributeKey ?? ""}
-                        onChange={(v) => set("loyaltyUsageOrderAttributeKey", v || null)}
-                        autoComplete="off"
-                      />
-                    </BlockStack>
-                  )}
-                  {form.loyaltyUsageSourceType === "custom_app_event" && (
-                    <TextField
-                      label="設定 JSON（任意）"
-                      value={form.loyaltyUsageSourceConfigJson}
-                      onChange={(v) => set("loyaltyUsageSourceConfigJson", v)}
-                      multiline={2}
-                      autoComplete="off"
-                    />
-                  )}
                 </BlockStack>
               </Card>
             </Layout.AnnotatedSection>
@@ -291,8 +234,8 @@ export default function LoyaltySettingsPage() {
             </Layout.AnnotatedSection>
 
             <Layout.AnnotatedSection
-              title="表示対象"
-              description="サマリー・精算のどちらにポイント利用額を含めるか"
+              title="出す所"
+              description="ポイント利用額を、売上サマリーと精算レシートのどちらに出すかを決めます。"
             >
               <Card>
                 <BlockStack gap="300">
@@ -310,6 +253,61 @@ export default function LoyaltySettingsPage() {
               </Card>
             </Layout.AnnotatedSection>
 
+            <Layout.AnnotatedSection
+              title="詳しい設定"
+              description="ふつうは変えなくてかまいません。ポイント利用額をほかの所（注文のメタフィールドなど）から読むときだけ使います。"
+            >
+              <Card>
+                <BlockStack gap="400">
+                  <Select
+                    label="ポイント利用額を読む所"
+                    options={SOURCE_TYPE_OPTIONS}
+                    value={form.loyaltyUsageSourceType}
+                    onChange={(v) => set("loyaltyUsageSourceType", v as LoyaltyUsageSourceType)}
+                  />
+                  {form.loyaltyUsageSourceType === "discount_code_prefix" && (
+                    <TextField
+                      label="割引コードの頭の文字（カンマ区切り）"
+                      value={prefixText}
+                      onChange={setPrefixText}
+                      helpText="この欄は今は精算に使われていません。精算で数える割引は下の「精算のポイント利用額に数える割引」で決めます。"
+                      autoComplete="off"
+                    />
+                  )}
+                  {(form.loyaltyUsageSourceType === "order_metafield" || form.loyaltyUsageSourceType === "order_attribute") && (
+                    <BlockStack gap="300">
+                      <TextField
+                        label="メタフィールドの namespace（注文のメタフィールドのとき）"
+                        value={form.loyaltyUsageOrderMetafieldNamespace ?? ""}
+                        onChange={(v) => set("loyaltyUsageOrderMetafieldNamespace", v || null)}
+                        autoComplete="off"
+                      />
+                      <TextField
+                        label="メタフィールドの key（注文のメタフィールドのとき）"
+                        value={form.loyaltyUsageOrderMetafieldKey ?? ""}
+                        onChange={(v) => set("loyaltyUsageOrderMetafieldKey", v || null)}
+                        autoComplete="off"
+                      />
+                      <TextField
+                        label="注文の属性の key（注文の属性のとき）"
+                        value={form.loyaltyUsageOrderAttributeKey ?? ""}
+                        onChange={(v) => set("loyaltyUsageOrderAttributeKey", v || null)}
+                        autoComplete="off"
+                      />
+                    </BlockStack>
+                  )}
+                  {form.loyaltyUsageSourceType === "custom_app_event" && (
+                    <TextField
+                      label="設定（JSON・なくてもよい）"
+                      value={form.loyaltyUsageSourceConfigJson}
+                      onChange={(v) => set("loyaltyUsageSourceConfigJson", v)}
+                      multiline={2}
+                      autoComplete="off"
+                    />
+                  )}
+                </BlockStack>
+              </Card>
+            </Layout.AnnotatedSection>
           </Layout>
         </StateSaveForm>
       </Page>
