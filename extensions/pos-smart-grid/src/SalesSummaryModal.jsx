@@ -2312,7 +2312,7 @@ function SalesSummaryModal() {
                   />
                 ) : null}
                 {!summaryShowLoading && grain === "daily" && monthLoading ? (
-                  <s-text type="small" color="subdued">当月の数字は読み込み中…</s-text>
+                  <s-text type="small" color="subdued">読み込み中…</s-text>
                 ) : null}
                 {!summaryShowLoading && pendingNotice ? (
                   <s-banner tone="info" heading={pendingNotice} />

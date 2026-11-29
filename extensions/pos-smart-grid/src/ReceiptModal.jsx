@@ -334,7 +334,7 @@ function FormView({
                 <PosToggleField label="再発行として記録する" checked={isReissue} onChange={setIsReissue} />
                 <s-text type="small" color="subdued">
                   {prior?.state === "loading"
-                    ? "前に発行したかを確かめています（読み込み中…）"
+                    ? "読み込み中…"
                     : prior?.state === "failed"
                       ? "選ばずに発行すると、管理画面の発行履歴で「再発行を外して発行」と出ることがあります。"
                       : reissueHelpText(prior?.summary, isReissue)}
