@@ -257,7 +257,7 @@ async function importBudgetsFromCsvText(params: {
 
     if (!locationId && rawLocName) {
       unknownLocationCounts.set(rawLocName, (unknownLocationCounts.get(rawLocName) ?? 0) + 1);
-      errors.push(`店舗が見つかりません: ${rawLocName}`);
+      errors.push(`ロケーション不一致: ${rawLocName}`);
       continue;
     }
     if (amount === null) {
@@ -291,7 +291,7 @@ async function importBudgetsFromCsvText(params: {
     const details = Array.from(unknownLocationCounts.entries())
       .map(([name, count]) => `${name}(${count}行)`)
       .join(" / ");
-    errors.push(`「ロケーション名」の列の店舗名が、どの店舗とも一致しない行があります: ${details}`);
+    errors.push(`ロケーション名が一致しない行があります: ${details}`);
   }
   return { ok: true, inserted, updated, skipped, errors };
 }
@@ -484,7 +484,7 @@ export default function BudgetManagementPage() {
 
   const handleCsvDownload = () => {
     if (!templateMonth || templateLocationIds.length === 0) {
-      setImportError("テンプレートを書き出すには、月と店舗を選んでください。");
+      setImportError("テンプレートDLには月とロケーションの指定が必要です。");
       return;
     }
     setImportError(null);
@@ -577,7 +577,7 @@ export default function BudgetManagementPage() {
                   </Box>
                   <Box minWidth="200px">
                     <Select
-                      label="店舗"
+                      label="ロケーション"
                       options={locationOptions}
                       value={locationId}
                       onChange={(v) => handleFilter("locationId", v)}
@@ -634,7 +634,7 @@ export default function BudgetManagementPage() {
                   <Text variant="headingSm" as="h2">予算を追加 / 更新</Text>
                   <InlineGrid columns={{ xs: 1, sm: 3 }} gap="300">
                     <Select
-                      label="店舗"
+                      label="ロケーション"
                       options={shopifyLocations.map((l) => ({ label: l.name, value: l.id }))}
                       value={newLocId}
                       onChange={setNewLocId}
@@ -684,7 +684,7 @@ export default function BudgetManagementPage() {
                     <Box>
                       <BlockStack gap="200">
                         <Text as="p" variant="bodySm" fontWeight="semibold">
-                          店舗（いくつでも選べます）
+                          ロケーション（複数選択可）
                         </Text>
                         <InlineStack gap="200" wrap>
                           <Button
@@ -767,7 +767,7 @@ export default function BudgetManagementPage() {
                 itemCount={items.length}
                 headings={[
                   { title: "日付" },
-                  { title: "店舗" },
+                  { title: "ロケーション" },
                   { title: "予算金額" },
                   { title: "最終更新" },
                   { title: "" },

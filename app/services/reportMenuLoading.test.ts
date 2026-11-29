@@ -25,7 +25,7 @@ test("レポート入口/サマリー画面は売上計算を待たず返り、�
  await new Promise(resolve=>setImmediate(resolve));assert.equal(computed,1);
  const html=renderToString(React.createElement(MemoryRouter,null,React.createElement(page.SalesSummaryPending)));
  assert.ok(html.includes("集計しています"));assert.ok(html.includes("サマリー設定"));assert.ok(html.includes("チャネル管理"));
- for(const label of ["売上実績","予算","件数","点数","対象日","店舗","店舗・チャネル別実績"])assert.ok(html.includes(label),label);
+ for(const label of ["売上実績","予算","件数","点数","対象日","ロケーション","店舗・チャネル別実績"])assert.ok(html.includes(label),label);
  assert.ok(!html.includes("レポート一覧"));assert.ok(!html.includes("¥1,000"));
  const monthHtml=renderToString(React.createElement(MemoryRouter,{initialEntries:["/app/sales-summary?view=period&targetMonth=2026-10"]},React.createElement(page.SalesSummaryPending)));
  assert.ok(monthHtml.includes("月実績"));assert.ok(monthHtml.includes("月予算"));assert.ok(monthHtml.includes('value="2026-10"'));

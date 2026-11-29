@@ -95,7 +95,7 @@ export default function AppIndex() {
           <div className="AdminHome-main">
             <HomeCard
               title="精算・点検"
-              description="日付、店舗、金額を履歴で比べます。"
+              description="日付、ロケーション、金額を履歴で比較します。"
             >
               <Button onClick={to("/app/settlement-history")} variant="primary">精算履歴を開く</Button>
               <Button onClick={to("/app/special-refund-history")}>調整履歴</Button>

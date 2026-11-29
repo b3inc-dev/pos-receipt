@@ -184,7 +184,7 @@ export default function StoresPage() {
           </div>
 
           {shown.length === 0 ? (
-            <p className="Admin-note">{locations.length === 0 ? "Shopify に使っている店舗がありません。" : "条件に合う店はありません。"}</p>
+            <p className="Admin-note">{locations.length === 0 ? "Shopify に使っている店（ロケーション）がありません。" : "条件に合う店はありません。"}</p>
           ) : (
             <div data-summary-rows="true">
               {shown.map((loc, visibleIndex) => (

@@ -258,7 +258,7 @@ function SalesSummaryContent({data}: {data: SummaryData}) {
   }, [data.hasAccess, data.view, data.rows, data.channelRows]);
 
   const dailyHeadings = [
-    "店舗",
+    "ロケーション",
     "実績",
     "予算",
     "予算比",
@@ -271,7 +271,7 @@ function SalesSummaryContent({data}: {data: SummaryData}) {
     "一品単価",
   ];
   const periodHeadings = [
-    "店舗",
+    "ロケーション",
     "月実績",
     "月予算",
     "達成率",
@@ -423,7 +423,7 @@ function SalesSummaryFilters({data}: {data?: SummaryData}) {
     targetMonth: searchParams.get("targetMonth") ?? searchParams.get("targetDate")?.slice(0,7) ?? "",
     selectedLocationId: searchParams.get("locationId") ?? "",
     showChannels: searchParams.get("showChannels") !== "0",
-    locations: searchParams.get("locationId") ? [{id: searchParams.get("locationId")!, name: "選んだ店舗（読み込み中）"}] : [], calendarToday: "",
+    locations: searchParams.get("locationId") ? [{id: searchParams.get("locationId")!, name: "選択中のロケーション（読み込み中）"}] : [], calendarToday: "",
   };
   const setParam = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
@@ -468,9 +468,9 @@ function SalesSummaryFilters({data}: {data?: SummaryData}) {
                       )}
                       <Select
                         disabled={!data}
-                        label="店舗"
+                        label="ロケーション"
                         options={[
-                          { label: "すべての店舗", value: "" },
+                          { label: "全ロケーション", value: "" },
                           ...model.locations.map((l) => ({ label: l.name, value: l.id })),
                         ]}
                         value={model.selectedLocationId}

@@ -119,7 +119,7 @@ export default function BudgetSyncPage() {
 
           <Layout.AnnotatedSection
             title="取り込みの設定"
-            description="今月と来月の分を読み、Shopify の店舗が同じ店の予算を ciara-system の値に合わせます。日別予算が無い日は、月の予算を日数で割った額になります。"
+            description="今月と来月の分を読み、Shopify のロケーションが同じ店の予算を ciara-system の値に合わせます。日別予算が無い日は、月の予算を日数で割った額になります。"
           >
             <Card>
               <Form method="post" className="Admin-form">
@@ -173,7 +173,7 @@ export default function BudgetSyncPage() {
                     {last.ok && <Text as="p" tone="subdued">取り込んだ店: {last.stores} 店</Text>}
                     {last.unmatched.length > 0 && (
                       <Text as="p" tone="caution">
-                        このストアに同じ店舗が無いので取り込まなかった店: {last.unmatched.join("・")}
+                        このストアに同じロケーションが無いので取り込まなかった店: {last.unmatched.join("・")}
                       </Text>
                     )}
                   </BlockStack>
