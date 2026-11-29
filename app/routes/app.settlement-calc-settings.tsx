@@ -5,7 +5,7 @@
  * 初めの値は今の数え方のまま。保存先は AppSetting の settlement_calc_settings（app/utils/settlementCalcSettings.ts）。
  */
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { useActionData, useLoaderData, useSubmit, useLocation, useNavigate, useNavigation } from "react-router";
+import { useActionData, useLoaderData, useSubmit, useLocation } from "react-router";
 import {
   Page,
   Layout,
@@ -14,7 +14,6 @@ import {
   Checkbox,
   Button,
   BlockStack,
-  Banner,
   InlineStack,
   Select,
   ChoiceList,
@@ -22,7 +21,8 @@ import {
 } from "@shopify/polaris";
 import { DeleteIcon, PlusIcon } from "@shopify/polaris-icons";
 import { useState } from "react";
-import { SuccessToast, AdminIntro } from "../components/admin-ui";
+import { SuccessToast, AdminIntro, StatusBanner, useGuardedNavigate } from "../components/admin-ui";
+import { StateSaveForm } from "../components/StateSaveForm";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { resolveShop } from "../utils/shopResolver.server";
@@ -136,12 +136,10 @@ export default function SettlementCalcSettingsPage() {
     useLoaderData<typeof loader>();
   const submit = useSubmit();
   const location = useLocation();
-  const navigate = useNavigate();
+  // 「←」とタブは、未保存の変更があれば Shopify の確認を出してから移る（UI ルール v1.1 7章）
+  const navigate = useGuardedNavigate();
   const q = location.search || "";
   const actionData = useActionData<{ ok: boolean; error?: string; at?: number }>();
-  // 押してから終わるまで保存ボタンを処理中にし、二重に押せないようにする（UI ルール v1.1）
-  const navigation = useNavigation();
-  const saving = navigation.state !== "idle" && navigation.formMethod?.toLowerCase() === "post";
 
   const [form, setForm] = useState<SettlementCalcSettings>({ ...initial });
   const [skuText, setSkuText] = useState(initial.itemCountExcludedSkus.join("\n"));
@@ -177,21 +175,24 @@ export default function SettlementCalcSettingsPage() {
       <Page
         title="精算の数え方"
         backAction={{ content: "精算設定", onAction: () => navigate("/app/settlement-settings" + q) }}
-        primaryAction={{
-          content: saving ? "処理中…" : "保存",
-          onAction: handleSave,
-          loading: saving,
-          disabled: saving,
-        }}
       >
         <BlockStack gap="400">
           <TabGroupBar tabs={SETTLEMENT_TABS} />
+          {/* 保存は Shopify の保存の帯（値が保存したときと違うときだけ「破棄」「保存」）。画面の中に保存ボタンを置かない（UI ルール v1.1 7章）。
+              点数に数えない商品（skuText）と返金の支払方法の変更（rules）も同じ帯で一緒に保存する */}
+          <StateSaveForm values={{ form, skuText, rules }} onSave={handleSave} onDiscard={(saved) => {
+              setForm(saved.form);
+              setSkuText(saved.skuText);
+              setRules(saved.rules.map((r) => ({ ...r })));
+            }}
+            result={actionData}
+          >
           <Layout>
             {/* 保存の成功はトーストで出し、保存のたびに出す（UI ルール v1.1 7章） */}
             <SuccessToast message={actionData?.ok ? "保存しました" : null} trigger={actionData} />
             {actionData?.ok === false && actionData.error && (
               <Layout.Section>
-                <Banner tone="critical">保存していません。{actionData.error}</Banner>
+                <StatusBanner tone="critical" heading="保存できませんでした">{actionData.error}</StatusBanner>
               </Layout.Section>
             )}
 
@@ -300,7 +301,7 @@ export default function SettlementCalcSettingsPage() {
 
             <Layout.AnnotatedSection
               title="返金の支払方法の変更"
-              description="返金を元の支払方法と違う方法で払い出す店で、精算の返金を払い出した方法に載せます（例: ある店では wespo の返金を現金で返す）。"
+              description="返金を元の支払方法と違う方法で払い出す店で、精算の返金を払い出した方法に載せます（例: 商業施設のポイントで払った分を、返品のときは現金で返す）。"
             >
               <Card>
                 <BlockStack gap="300">
@@ -437,6 +438,7 @@ export default function SettlementCalcSettingsPage() {
               </Card>
             </Layout.AnnotatedSection>
           </Layout>
+          </StateSaveForm>
         </BlockStack>
       </Page>
     </PolarisPageWrapper>

@@ -5,7 +5,7 @@ import { normalizePrinterProfile } from "../services/receiptPrinterProfile";
  * アプリ独自印字は Shopify Printing API に統一。旧方式は保存値の読み取りのみ。
  */
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { useActionData, useLoaderData, useSubmit, useLocation, useNavigate, useNavigation } from "react-router";
+import { useActionData, useLoaderData, useSubmit, useLocation } from "react-router";
 import {
   Page,
   Layout,
@@ -13,7 +13,6 @@ import {
   Text,
   Checkbox,
   BlockStack,
-  Banner,
   Select,
   TextField,
 } from "@shopify/polaris";
@@ -34,7 +33,8 @@ import {
   syncPrintPaperWidthFields,
 } from "../utils/printPaperWidth";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
-import { SuccessToast } from "../components/admin-ui";
+import { AdminIntro, SuccessToast, useGuardedNavigate } from "../components/admin-ui";
+import { StateSaveForm } from "../components/StateSaveForm";
 import { TabGroupBar, RECEIPT_TABS } from "../components/TabGroupBar";
 import { PaperWidthCorrespondence } from "../components/PaperWidthCorrespondence";
 import { parseSalesPaperWidth, parseSharedPaperWidth } from "../utils/paperWidthCorrespondence";
@@ -127,8 +127,8 @@ export default function PrintSettingsPage() {
   const { settings: initial, marks: initialMarks, storedDefaultPrintMode, salesPaperWidthMm } = useLoaderData<typeof loader>();
   const submit = useSubmit();
   const location = useLocation();
-  const navigate = useNavigate();
-  const navigation = useNavigation();
+  // 「←」とタブは、未保存の変更があれば Shopify の確認を出してから移る（UI ルール v1.1 7章）
+  const navigate = useGuardedNavigate();
   const actionData = useActionData<{ ok: boolean; at?: number }>();
   const q = location.search || "";
   const [form, setForm] = useState<PrintSettings>({ ...initial });
@@ -137,8 +137,6 @@ export default function PrintSettingsPage() {
     setMarks((prev) => ({ ...prev, [key]: value }));
   };
   const anyReprint = marks.settlementReprint || marks.receiptReprint || marks.salesReprint;
-  // 押してから終わるまで保存ボタンを処理中にし、二重に押せないようにする（UI ルール v1.1）
-  const saving = navigation.state !== "idle" && navigation.formMethod?.toLowerCase() === "post";
 
   const handleSave = () => {
     const fd = new FormData();
@@ -169,24 +167,28 @@ export default function PrintSettingsPage() {
       <Page
         title="印字設定"
         backAction={{ content: "ホーム", onAction: () => navigate("/app" + q) }}
-        primaryAction={{
-          content: saving ? "処理中…" : "保存",
-          onAction: handleSave,
-          loading: saving,
-          disabled: saving,
-        }}
       >
         <TabGroupBar tabs={RECEIPT_TABS} />
+        {/* 保存は Shopify の保存の帯（値が保存したときと違うときだけ「破棄」「保存」）。画面の中に保存ボタンを置かない（UI ルール v1.1 7章）。
+            再印字・再精算の印（marks）も同じ帯で一緒に保存する */}
+        <StateSaveForm values={{ form, marks }} onSave={handleSave} onDiscard={(saved) => {
+            setForm(saved.form);
+            setMarks(saved.marks);
+          }}
+          result={actionData}
+        >
         <Layout>
           {/* 保存できたかはトーストで、保存のたびに出す（UI ルール v1.1 7章） */}
           <SuccessToast message={actionData?.ok ? "保存しました" : null} trigger={actionData} />
-          {/* お知らせ枠は 1 画面に 1 つ（UI ルール v1.1） */}
+          {/* 画面全体の説明は AdminIntro（1〜2文）。お知らせ枠にしない（UI ルール v1.1 2章・5章） */}
           <Layout.Section>
-            <Banner tone="info">
-              精算・点検・領収書・販売レシートは、POS につないだレシートプリンタで印刷します（Shopify POS 11.11 以上）。
-              ふつうの販売のレシート（Shopify の標準のレシート）はこの設定の対象外です。
-              {hasLegacyMode ? " 前の版で選んでいた印字のやり方は、いまは使っていません。" : ""}
-            </Banner>
+            <AdminIntro>
+              <p>
+                精算・点検・領収書・販売レシートは、POS につないだレシートプリンタで印刷します（Shopify POS 11.11 以上）。
+                ふつうの販売のレシート（Shopify の標準のレシート）はこの設定の対象外です。
+                {hasLegacyMode ? " 前の版で選んでいた印字のやり方は、いまは使っていません。" : ""}
+              </p>
+            </AdminIntro>
           </Layout.Section>
 
           <Layout.AnnotatedSection
@@ -307,6 +309,7 @@ export default function PrintSettingsPage() {
             </Card>
           </Layout.AnnotatedSection>
         </Layout>
+        </StateSaveForm>
       </Page>
     </PolarisPageWrapper>
   );
