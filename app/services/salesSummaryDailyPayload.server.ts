@@ -106,6 +106,8 @@ export async function buildDailySalesSummaryPayload(
 
   let allLocations: SalesSummaryLocationRow[] = await prisma.location.findMany({
     where: { shopId: shop.id, salesSummaryEnabled: true },
+    // 管理画面の店舗一覧で決めた表示順（小さいほど上）で POS にも並べる
+    orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
   });
 
   if (allLocations.length === 0) {
@@ -125,6 +127,8 @@ export async function buildDailySalesSummaryPayload(
     }
     allLocations = await prisma.location.findMany({
       where: { shopId: shop.id, salesSummaryEnabled: true },
+      // 管理画面の店舗一覧で決めた表示順（小さいほど上）で POS にも並べる
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     });
   }
 
