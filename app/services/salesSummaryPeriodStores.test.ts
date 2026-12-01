@@ -21,7 +21,7 @@ const TODAY = "2026-11-24";
 const gid = (n: number) => `gid://shopify/Location/${n}`;
 const CACHED_AT = new Date("2026-11-24T01:23:00Z");
 
-type Loc = { id: string; shopId: string; shopifyLocationGid: string; name: string; salesSummaryEnabled: boolean };
+type Loc = { id: string; shopId: string; shopifyLocationGid: string; name: string; salesSummaryEnabled: boolean; sortOrder?: number };
 let locations: Loc[] = [];
 let cacheRows: Array<{ shopId: string; locationId: string; targetDate: string; actual: number; orders: number; items: number; visitors: number | null; budget: number | null }> = [];
 let settings: Record<string, unknown> = {};
@@ -47,10 +47,14 @@ function matchIn(value: string, cond: unknown): boolean {
 
 const prismaMock = {
   location: {
-    findMany: async ({ where }: { where: { shopId: string; salesSummaryEnabled?: boolean } }) =>
-      locations.filter(
+    findMany: async ({ where, orderBy }: { where: { shopId: string; salesSummaryEnabled?: boolean }; orderBy?: unknown }) => {
+      const hit = locations.filter(
         (l) => l.shopId === where.shopId && (where.salesSummaryEnabled === undefined || l.salesSummaryEnabled === where.salesSummaryEnabled),
-      ),
+      );
+      // orderBy が無ければ DB の返す順（ここでは登録順）のまま。sortOrder → name の指定だけ再現する
+      if (!orderBy) return hit;
+      return [...hit].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
+    },
     upsert: async () => ({}),
   },
   salesSummaryCacheDaily: {
@@ -418,4 +422,30 @@ test("保存の無いチャネル×日を、保存がある今日の店の分よ
   assert.ok(computeCalls.length < 4, "今日の店の分は時間の残りで");
   assert.equal(p.staleTodayAsOf, CACHED_AT.toISOString());
   await new Promise((r) => setTimeout(r, 50));
+});
+
+test("店の並びは管理画面の店舗一覧の表示順（sortOrder）どおり。保存済みの数字の順や登録順ではない", async () => {
+  reset(4);
+  // 登録順は 店00〜店03。管理画面で 店02 → 店00 → 店03 → 店01 に並べ替えた形
+  locations[2].sortOrder = 1;
+  locations[0].sortOrder = 2;
+  locations[3].sortOrder = 3;
+  locations[1].sortOrder = 4;
+  // 保存済みの数字は登録順と逆に入っている
+  cacheAll([...locations].reverse(), "2026-11-01", "2026-11-24");
+  const p = await buildPeriodSalesSummaryPayload(admin, shop, { dateFrom: "2026-11-01", dateTo: "2026-11-23" });
+  assert.deepEqual(
+    (p.rows as Array<{ locationName: string }>).map((r) => r.locationName),
+    ["店02", "店00", "店03", "店01"],
+  );
+});
+
+test("POS の日の売上サマリーも、店を表示順（sortOrder）で読む", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const file of ["salesSummaryDailyPayload.server.ts", "salesSummaryPeriodPayload.server.ts"]) {
+    const src = readFileSync(path.join(here, file), "utf8");
+    const calls = src.match(/prisma\.location\.findMany\(\{[\s\S]*?\}\);/g) ?? [];
+    assert.ok(calls.length >= 2, file);
+    for (const c of calls) assert.match(c, /orderBy: \[\{ sortOrder: "asc" \}, \{ name: "asc" \}\]/, file);
+  }
 });

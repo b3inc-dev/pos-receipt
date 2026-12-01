@@ -148,6 +148,8 @@ export async function buildPeriodSalesSummaryPayload(
 
   let allLocations: SalesSummaryLocationRow[] = await prisma.location.findMany({
     where: { shopId: shop.id, salesSummaryEnabled: true },
+    // 管理画面の店舗一覧で決めた表示順（小さいほど上）で POS にも並べる
+    orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
   });
 
   if (allLocations.length === 0) {
@@ -167,6 +169,8 @@ export async function buildPeriodSalesSummaryPayload(
     }
     allLocations = await prisma.location.findMany({
       where: { shopId: shop.id, salesSummaryEnabled: true },
+      // 管理画面の店舗一覧で決めた表示順（小さいほど上）で POS にも並べる
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     });
   }
 
@@ -585,7 +589,11 @@ export async function buildPeriodSalesSummaryPayload(
     }
   }
 
-  const rows = Array.from(locationMap.values()).map((entry) => ({
+  // 保存済みの日別行の順ではなく、店舗の表示順（targetLocations）で並べる
+  const rows = targetLocations
+    .map((loc) => locationMap.get(loc.shopifyLocationGid))
+    .filter((entry): entry is NonNullable<typeof entry> => entry != null)
+    .map((entry) => ({
     ...entry,
     achievementRate:
       entry.budgetTotal && entry.budgetTotal > 0 ? entry.actualTotal / entry.budgetTotal : null,
