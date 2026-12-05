@@ -297,6 +297,7 @@ Shopify 返金の状態（`shopifyRefundStatus`）による扱い:
 - ロケーション: 注文の `retailLocation`
 - テンプレ: 有効な `ReceiptTemplate`
 - 発行は DB 記録が主。プリンタ送信なし
+- マイページ（お客様が自分で発行。T 2026-12-06）: 同じ `ReceiptIssue` に `source = customer_account` で残す。発行済みは店と共通で、前に 1 回でも発行（店・マイページのどちらでも）していれば再発行（A4 の左上に「再発行」）。金額は返金後（`totalPriceSet − totalRefundedSet`）で 0 円・未入金なら出さない。本人の注文だけ（App Proxy の `logged_in_customer_id` = `order.customer`）。詳しくは `docs/CUSTOMER_ACCOUNT_RECEIPT.md`
 
 ---
 
