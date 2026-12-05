@@ -28,6 +28,8 @@ export async function redactReceiptIssuesForOrders(
       currency: true,
       createdAt: true,
       orderName: true,
+      // 作り直した紙にも再発行の印を残す
+      isReissue: true,
       printSnapshotJson: true,
     },
   });

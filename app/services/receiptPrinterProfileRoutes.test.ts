@@ -33,7 +33,7 @@ mock.module("./receiptLayoutOrderPrint.server", { namedExports: { layoutOrderHtm
 mock.module("./printMarks", { namedExports: { applyPrintMarksToLayoutHtml: (s: string) => s, insertPrintMarkAtTop: (s: string) => s, printMarksFor: () => [] } });
 mock.module("./printMarks.server", { namedExports: { getPrintMarkSettings: async () => ({}), wasPrinted: async () => false } });
 mock.module("./settlementPrintSnapshot.server", { namedExports: { buildSettlementReprintView: () => ({ html: source }), isResettlementRow: () => false, parsePaymentSectionsJson: () => ({ snapshot: {} }) } });
-mock.module("./receiptPrintSnapshot.server", { namedExports: { parseReceiptPrintSnapshot: () => snapshotEnabled ? snapshot : null, receiptIssueDateInTimeZone: () => "2026-11-24" } });
+mock.module("./receiptPrintSnapshot.server", { namedExports: { parseReceiptPrintSnapshot: () => snapshotEnabled ? snapshot : null, receiptIssueDateInTimeZone: () => "2026-11-24", withReissueMark: (s: string) => s } });
 mock.module("../routes/api.settings.receipt-template", { namedExports: { DEFAULT_TEMPLATE: {}, normalizeTemplateData: (o: unknown) => o } });
 mock.module("./printReceiptHtml", { namedExports: { renderPrintReceiptHtml: () => source } });
 mock.module("./salesReceiptPrint.server", { namedExports: { SALES_RECEIPT_ORDER_QUERY: "query", buildSalesReceiptHtml: () => source } });
