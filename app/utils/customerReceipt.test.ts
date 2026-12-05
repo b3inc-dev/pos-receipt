@@ -9,15 +9,14 @@ import {
   cleanCustomerText,
   issuerInfo,
   isOrderOwnedBy,
-  makeFormToken,
   normalizeCustomerReceiptSettings,
   priorIssueNotice,
   renderA4ReceiptPage,
   renderIssueFormPage,
   taxBreakdown,
-  verifyFormToken,
   type CustomerReceiptOrder,
 } from "./customerReceipt";
+import { makeFormToken, verifyFormToken } from "./customerReceiptToken.server";
 
 const m = (amount: number | string) => ({ shopMoney: { amount: String(amount), currencyCode: "JPY" } });
 
@@ -154,4 +153,42 @@ test("画面: 入力した値は HTML として書き出さない。再発行の
   assert.match(a4, /登録番号：T1234567890123/);
   assert.match(a4, /2026年12月6日/);
   assert.match(a4, /返品・返金後の金額に合わせた税額/);
+});
+
+test("A4 のデザイン: 保存した値を読む。危ない URL・CSS は捨て、範囲の外は寄せる", async () => {
+  const { normalizeCustomerReceiptDesign, designProblems, DEFAULT_CUSTOMER_RECEIPT_DESIGN } = await import("./customerReceipt");
+  assert.deepEqual(normalizeCustomerReceiptDesign(null), DEFAULT_CUSTOMER_RECEIPT_DESIGN);
+  const d = normalizeCustomerReceiptDesign({
+    title: "領収証\n", fontFamily: "sans", fontSizePt: 99, logoUrl: "javascript:alert(1)",
+    customCss: "body{background:url(https://x/y.png)}", issuerAlign: "left", reissueColor: "black",
+  });
+  assert.equal(d.title, "領収証");
+  assert.equal(d.fontFamily, "sans");
+  assert.equal(d.fontSizePt, 18);
+  assert.equal(d.logoUrl, "");
+  assert.equal(d.customCss, "");
+  assert.equal(d.issuerAlign, "left");
+  assert.deepEqual(designProblems({ title: "領収書", logoUrl: "http://x/a.png", customCss: "</style><script>" }), [
+    "ロゴの URL は https:// で始まる画像の URL にしてください。",
+    "CSS に、外のファイルの読み込み（url()・@import）や </style> は書けません。",
+  ]);
+  assert.deepEqual(designProblems({ title: " ", logoUrl: "https://cdn.shopify.com/a.png", customCss: ".sheet{padding:0}" }), ["表題を入れてください。"]);
+});
+
+test("A4 のデザインを紙面に当てる: 表題・項目の出し入れ・ロゴ・印の枠・いちばん下の文", async () => {
+  const { normalizeCustomerReceiptDesign, SAMPLE_A4_INPUT } = await import("./customerReceipt");
+  const design = normalizeCustomerReceiptDesign({
+    title: "領収証", showTax: false, showLocation: false, amountSuffix: "也", logoUrl: "https://cdn.shopify.com/logo.png",
+    showStamp: true, stampLabel: "担当", footerNote: "お問い合わせ: 06-0000-0000", provisoPrefix: "",
+  });
+  const html = renderA4ReceiptPage({ ...SAMPLE_A4_INPUT, design, preview: true });
+  assert.match(html, /<h1>領収証<\/h1>/);
+  assert.doesNotMatch(html, /うち消費税/);
+  assert.doesNotMatch(html, /ご購入店/);
+  assert.match(html, /¥12,100 也/);
+  assert.match(html, /<img class="logo" src="https:\/\/cdn.shopify.com\/logo.png"/);
+  assert.match(html, /class="stamp">担当</);
+  assert.match(html, /お問い合わせ: 06-0000-0000/);
+  assert.doesNotMatch(html, /印刷・PDF で保存/);
+  assert.doesNotMatch(html, /但し　/);
 });

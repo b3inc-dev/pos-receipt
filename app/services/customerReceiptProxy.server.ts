@@ -11,7 +11,6 @@ import { authenticate } from "../shopify.server";
 import { resolveShop } from "../utils/shopResolver.server";
 import {
   cleanCustomerText,
-  makeFormToken,
   NOT_ISSUABLE_MESSAGES,
   numericId,
   PROVISO_MAX_LENGTH,
@@ -19,11 +18,12 @@ import {
   renderA4ReceiptPage,
   renderIssueFormPage,
   renderMessagePage,
-  verifyFormToken,
 } from "../utils/customerReceipt";
+import { makeFormToken, verifyFormToken } from "../utils/customerReceiptToken.server";
 import {
   customerReceiptContext,
   customerTaxBreakdown,
+  getCustomerReceiptDesign,
   getCustomerReceiptSettings,
   issueCustomerReceipt,
   receiptDesign,
@@ -179,6 +179,7 @@ export async function customerReceiptProxyAction(request: Request): Promise<Resp
       locationName: ctx.order.retailLocation?.name ?? "",
       issuer: design.issuer,
       backHref: BACK_HREF,
+      design: await getCustomerReceiptDesign(p.shopId),
     }),
   );
 }

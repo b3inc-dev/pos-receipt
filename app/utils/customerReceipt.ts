@@ -9,7 +9,6 @@
  * - 返品・返金があった注文は返金後の金額で出す。0 円なら出さない
  * - 宛名・但し書きはお客様が入れてよい（販売用アプリでは店ごとに切り替えられる）
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
 
 // ── 設定 ────────────────────────────────────────────────
 
@@ -218,35 +217,6 @@ export function issuerInfo(input: {
   };
 }
 
-// ── 合言葉（送信の取り違え・よそのページからの送信を止める） ─────────────
-
-const FORM_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
-
-function sign(secret: string, payload: string): string {
-  return createHmac("sha256", secret).update(payload).digest("base64url");
-}
-
-/** 発行のフォームに入れる合言葉（店・お客様・注文・時刻で作る。2 時間有効） */
-export function makeFormToken(secret: string, input: { shop: string; customerId: string; orderId: string }, now = Date.now()): string {
-  const ts = String(now);
-  return `${ts}.${sign(secret, `${input.shop}|${numericId(input.customerId)}|${numericId(input.orderId)}|${ts}`)}`;
-}
-
-export function verifyFormToken(
-  secret: string,
-  token: unknown,
-  input: { shop: string; customerId: string; orderId: string },
-  now = Date.now(),
-): boolean {
-  const [ts, mac] = String(token ?? "").split(".");
-  if (!ts || !mac || !/^\d+$/.test(ts)) return false;
-  const age = now - Number(ts);
-  if (age < 0 || age > FORM_TOKEN_TTL_MS) return false;
-  const want = Buffer.from(sign(secret, `${input.shop}|${numericId(input.customerId)}|${numericId(input.orderId)}|${ts}`));
-  const got = Buffer.from(mac);
-  return want.length === got.length && timingSafeEqual(want, got);
-}
-
 // ── 画面（App Proxy で出す。テーマに包まず HTML のまま返す） ─────────────
 
 export function escapeHtml(v: unknown): string {
@@ -357,6 +327,155 @@ ${notice ? `<div class="notice">${escapeHtml(notice)}</div>` : ""}
   return page("領収書の発行", body);
 }
 
+// ── A4 の領収書のデザイン（管理画面「マイページの領収書 → 領収書のデザイン」で直す） ─────────────
+
+export const CUSTOMER_RECEIPT_DESIGN_KEY = "customer_receipt_design_v1";
+
+export type CustomerReceiptDesign = {
+  /** 表題 */
+  title: string;
+  fontFamily: "serif" | "sans";
+  /** 本文の文字の大きさ（pt） */
+  fontSizePt: number;
+  /** 金額のあとの文字（「−」「-」「也」など） */
+  amountSuffix: string;
+  /** 但し書きの前の文字 */
+  provisoPrefix: string;
+  /** 金額の下の文 */
+  receivedText: string;
+  showTax: boolean;
+  showOrderName: boolean;
+  showOrderDate: boolean;
+  showLocation: boolean;
+  /** 発行者の欄の上に出すロゴ（https の画像） */
+  logoUrl: string;
+  logoWidthMm: number;
+  issuerAlign: "left" | "right";
+  /** 発行者の横の四角（「印」など） */
+  showStamp: boolean;
+  stampLabel: string;
+  /** いちばん下の小さい文（お問い合わせ先など） */
+  footerNote: string;
+  /** 再発行の印の色 */
+  reissueColor: "red" | "black";
+  /** 上級者向けの CSS（外の読み込み・</style> は入れられない） */
+  customCss: string;
+};
+
+export const DEFAULT_CUSTOMER_RECEIPT_DESIGN: CustomerReceiptDesign = {
+  title: "領収書",
+  fontFamily: "serif",
+  fontSizePt: 12,
+  amountSuffix: "−",
+  provisoPrefix: "但し",
+  receivedText: "上記正に領収いたしました。",
+  showTax: true,
+  showOrderName: true,
+  showOrderDate: true,
+  showLocation: true,
+  logoUrl: "",
+  logoWidthMm: 40,
+  issuerAlign: "right",
+  showStamp: false,
+  stampLabel: "印",
+  footerNote: "",
+  reissueColor: "red",
+  customCss: "",
+};
+
+export const DESIGN_LIMITS = {
+  text: 60,
+  footerNote: 300,
+  customCss: 5000,
+  logoUrl: 2000,
+  fontSizePt: { min: 9, max: 18 },
+  logoWidthMm: { min: 10, max: 80 },
+} as const;
+
+/** 画像の URL は https だけ（引用符・空白・山括弧・括弧は入れない） */
+export function isSafeLogoUrl(url: string): boolean {
+  if (!url) return true;
+  if (/["'<>\s\\{}()]/.test(url)) return false;
+  return /^https:\/\/[^/]+\//i.test(url);
+}
+
+/** CSS に入れられないもの（</style>・外の読み込み・式） */
+export function isSafeDesignCss(css: string): boolean {
+  return !/<\/?style|<\s*\/|@import|url\s*\(|expression\s*\(|javascript:/i.test(css);
+}
+
+function clampNum(v: unknown, lim: { min: number; max: number }, def: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return def;
+  return Math.min(lim.max, Math.max(lim.min, Math.round(n * 2) / 2));
+}
+
+function oneLine(v: unknown, def: string, max: number = DESIGN_LIMITS.text): string {
+  if (typeof v !== "string") return def;
+  return v.replace(/[\r\n\t]+/g, " ").slice(0, max);
+}
+
+/** 保存した値（無い・古い・壊れている）を読む。わからない値は既定に戻す */
+export function normalizeCustomerReceiptDesign(raw: unknown): CustomerReceiptDesign {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const d = DEFAULT_CUSTOMER_RECEIPT_DESIGN;
+  const bool = (v: unknown, def: boolean) => (typeof v === "boolean" ? v : def);
+  const logo = typeof o.logoUrl === "string" ? o.logoUrl.trim().slice(0, DESIGN_LIMITS.logoUrl) : "";
+  const css = typeof o.customCss === "string" ? o.customCss.slice(0, DESIGN_LIMITS.customCss) : "";
+  return {
+    title: oneLine(o.title, d.title).trim() || d.title,
+    fontFamily: o.fontFamily === "sans" ? "sans" : "serif",
+    fontSizePt: clampNum(o.fontSizePt, DESIGN_LIMITS.fontSizePt, d.fontSizePt),
+    amountSuffix: oneLine(o.amountSuffix, d.amountSuffix, 10),
+    provisoPrefix: oneLine(o.provisoPrefix, d.provisoPrefix, 10),
+    receivedText: oneLine(o.receivedText, d.receivedText),
+    showTax: bool(o.showTax, d.showTax),
+    showOrderName: bool(o.showOrderName, d.showOrderName),
+    showOrderDate: bool(o.showOrderDate, d.showOrderDate),
+    showLocation: bool(o.showLocation, d.showLocation),
+    logoUrl: isSafeLogoUrl(logo) ? logo : "",
+    logoWidthMm: clampNum(o.logoWidthMm, DESIGN_LIMITS.logoWidthMm, d.logoWidthMm),
+    issuerAlign: o.issuerAlign === "left" ? "left" : "right",
+    showStamp: bool(o.showStamp, d.showStamp),
+    stampLabel: oneLine(o.stampLabel, d.stampLabel, 10),
+    footerNote: typeof o.footerNote === "string" ? o.footerNote.slice(0, DESIGN_LIMITS.footerNote) : d.footerNote,
+    reissueColor: o.reissueColor === "black" ? "black" : "red",
+    customCss: isSafeDesignCss(css) ? css : "",
+  };
+}
+
+/** 保存の前に確かめる。直してほしい欄の理由を返す（無ければ空） */
+export function designProblems(raw: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const logo = String(raw.logoUrl ?? "").trim();
+  if (logo.length > DESIGN_LIMITS.logoUrl) out.push("ロゴの URL が長すぎます。");
+  else if (!isSafeLogoUrl(logo)) out.push("ロゴの URL は https:// で始まる画像の URL にしてください。");
+  const css = String(raw.customCss ?? "");
+  if (css.length > DESIGN_LIMITS.customCss) out.push(`CSS は ${DESIGN_LIMITS.customCss} 文字までです。`);
+  else if (!isSafeDesignCss(css)) out.push("CSS に、外のファイルの読み込み（url()・@import）や </style> は書けません。");
+  if (String(raw.footerNote ?? "").length > DESIGN_LIMITS.footerNote) out.push(`いちばん下の文は ${DESIGN_LIMITS.footerNote} 文字までです。`);
+  if (!String(raw.title ?? "").trim()) out.push("表題を入れてください。");
+  return out;
+}
+
+/** 管理画面のプレビューの見本 */
+export const SAMPLE_A4_INPUT = {
+  receiptNumber: "#1001",
+  issueDate: "2026-12-06",
+  recipientName: "株式会社サンプル",
+  recipientSuffix: "様",
+  amount: 12100,
+  proviso: "お買上品代として",
+  isReissue: true,
+  reissueLabel: "再発行",
+  tax: { rows: [{ ratePercent: 10, base: 12100, tax: 1100 }], estimated: false },
+  orderName: "#1001",
+  orderDate: "2026-12-04",
+  locationName: "サンプルストア 梅田店",
+  issuer: { name: "株式会社サンプル商事", zip: "530-0001", address: "大阪府大阪市北区梅田1-1-1", phone: "06-0000-0000", registration: "登録番号：T1234567890123" },
+  backHref: "#",
+};
+
 /** A4 の領収書（ブラウザで印刷・PDF で保存する） */
 export function renderA4ReceiptPage(input: {
   receiptNumber: string;
@@ -373,10 +492,17 @@ export function renderA4ReceiptPage(input: {
   locationName: string;
   issuer: ReceiptIssuerInfo;
   backHref: string;
+  /** 管理画面で直したデザイン（無ければ既定） */
+  design?: CustomerReceiptDesign;
+  /** 管理画面のプレビュー: 上の「印刷・PDF で保存」の帯を出さない */
+  preview?: boolean;
 }): string {
-  const taxRows = input.tax.rows
-    .map((r) => `<tr><td>${escapeHtml(`${r.ratePercent}%対象`)}</td><td class="num">${escapeHtml(yen(r.base))}</td><td>うち消費税</td><td class="num">${escapeHtml(yen(r.tax))}</td></tr>`)
-    .join("");
+  const d = input.design ?? DEFAULT_CUSTOMER_RECEIPT_DESIGN;
+  const taxRows = d.showTax
+    ? input.tax.rows
+        .map((r) => `<tr><td>${escapeHtml(`${r.ratePercent}%対象`)}</td><td class="num">${escapeHtml(yen(r.base))}</td><td>うち消費税</td><td class="num">${escapeHtml(yen(r.tax))}</td></tr>`)
+        .join("")
+    : "";
   const issuerLines = [
     input.issuer.name,
     input.issuer.zip ? (input.issuer.zip.startsWith("〒") ? input.issuer.zip : `〒${input.issuer.zip}`) : "",
@@ -384,51 +510,70 @@ export function renderA4ReceiptPage(input: {
     input.issuer.phone ? (/^(TEL|電話)/i.test(input.issuer.phone) ? input.issuer.phone : `TEL ${input.issuer.phone}`) : "",
     input.issuer.registration,
   ].filter(Boolean);
+  const orderRows = [
+    d.showOrderName ? `<tr><td>注文番号</td><td>${escapeHtml(input.orderName)}</td></tr>` : "",
+    d.showOrderDate ? `<tr><td>ご購入日</td><td>${escapeHtml(japaneseDate(input.orderDate))}</td></tr>` : "",
+    d.showLocation && input.locationName ? `<tr><td>ご購入店</td><td>${escapeHtml(input.locationName)}</td></tr>` : "",
+  ].join("");
+  const font = d.fontFamily === "sans"
+    ? `"Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif`
+    : `"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif`;
+  const reissueColor = d.reissueColor === "black" ? "#111" : "#c00";
+  const pt = d.fontSizePt;
+  const logoUrl = isSafeLogoUrl(d.logoUrl) ? d.logoUrl : "";
+  const customCss = d.customCss && isSafeDesignCss(d.customCss) ? d.customCss : "";
   const css = `
 *{box-sizing:border-box}
 @page{size:A4 portrait;margin:18mm}
-body{margin:0;background:#f4f5f7;color:#111;font-family:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif}
-.bar{max-width:210mm;margin:0 auto;padding:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif}
-.bar p{margin:0;color:#6d7175;font-size:13px}
+body{margin:0;background:#f4f5f7;color:#111;font-family:${font};font-size:${pt}pt}
+.bar{max-width:210mm;margin:0 auto;padding:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;font-size:13px}
+.bar p{margin:0;color:#6d7175}
 .btn{display:inline-block;font-size:16px;padding:10px 20px;border-radius:8px;border:1px solid #8c9196;background:#fff;color:#202223;text-decoration:none;cursor:pointer;white-space:nowrap}
 .btn.primary{background:#303030;border-color:#303030;color:#fff}
 .sheet{width:210mm;max-width:100%;min-height:148mm;margin:0 auto 32px;background:#fff;padding:16mm 18mm;box-shadow:0 1px 4px rgba(0,0,0,.12)}
-.top{display:flex;justify-content:space-between;align-items:flex-start;font-size:12pt}
-.reissue{display:inline-block;border:2px solid #c00;color:#c00;padding:2px 10px;font-weight:700;letter-spacing:.2em}
-h1{text-align:center;font-size:26pt;letter-spacing:.8em;margin:8mm 0 10mm;padding-left:.8em}
-.to{font-size:16pt;border-bottom:1px solid #111;padding-bottom:2mm;width:60%;min-height:12mm}
-.amount{margin:10mm auto 4mm;width:75%;text-align:center;font-size:24pt;font-weight:700;border-top:2px solid #111;border-bottom:2px solid #111;padding:3mm 0}
-.proviso{width:75%;margin:0 auto;font-size:12pt}
-.received{width:75%;margin:3mm auto 0;font-size:12pt}
-.bottom{display:flex;justify-content:space-between;gap:10mm;margin-top:12mm;font-size:10.5pt}
+.top{display:flex;justify-content:space-between;align-items:flex-start}
+.reissue{display:inline-block;border:2px solid ${reissueColor};color:${reissueColor};padding:2px 10px;font-weight:700;letter-spacing:.2em}
+h1{text-align:center;font-size:${(pt * 2.2).toFixed(1)}pt;letter-spacing:.8em;margin:8mm 0 10mm;padding-left:.8em}
+.to{font-size:${(pt * 1.35).toFixed(1)}pt;border-bottom:1px solid #111;padding-bottom:2mm;width:60%;min-height:12mm}
+.amount{margin:10mm auto 4mm;width:75%;text-align:center;font-size:${(pt * 2).toFixed(1)}pt;font-weight:700;border-top:2px solid #111;border-bottom:2px solid #111;padding:3mm 0}
+.proviso,.received{width:75%;margin:0 auto}
+.received{margin-top:3mm}
+.bottom{display:flex;justify-content:space-between;gap:10mm;margin-top:12mm;font-size:${(pt * 0.875).toFixed(1)}pt}
+.bottom.issuer-left{flex-direction:row-reverse}
 table{border-collapse:collapse}
 td{padding:1mm 2mm 1mm 0}
 td.num{text-align:right;font-variant-numeric:tabular-nums}
-.issuer{text-align:right;line-height:1.7}
-.small{font-size:9pt;color:#444;margin-top:2mm}
+.issuer-box{display:flex;align-items:flex-start;gap:4mm}
+.issuer{line-height:1.7;text-align:${d.issuerAlign}}
+.logo{display:block;width:${d.logoWidthMm}mm;max-width:100%;height:auto;margin:0 0 2mm ${d.issuerAlign === "right" ? "auto" : "0"}}
+.stamp{width:18mm;height:18mm;border:1px solid #111;display:flex;align-items:center;justify-content:center;flex:0 0 auto}
+.small{font-size:${(pt * 0.75).toFixed(1)}pt;color:#444;margin-top:2mm}
+.footer{margin-top:10mm;font-size:${(pt * 0.75).toFixed(1)}pt;color:#444;white-space:pre-wrap}
 @media print{body{background:#fff}.bar{display:none}.sheet{box-shadow:none;margin:0;width:auto;min-height:0;padding:0}}
-@media (max-width:640px){.sheet{padding:8mm 6mm}h1{font-size:20pt}.to,.amount,.proviso,.received{width:100%}.bottom{flex-direction:column}.issuer{text-align:left}}
+@media (max-width:640px){.sheet{padding:8mm 6mm}h1{font-size:${(pt * 1.7).toFixed(1)}pt}.to,.amount,.proviso,.received{width:100%}.bottom,.bottom.issuer-left{flex-direction:column}}
+${customCss}
 `;
+  const issuerBlock = `<div class="issuer-box"><div class="issuer">${logoUrl ? `<img class="logo" src="${escapeHtml(logoUrl)}" alt=""/>` : ""}${issuerLines.map((l) => `<div>${escapeHtml(l)}</div>`).join("")}</div>${d.showStamp ? `<div class="stamp">${escapeHtml(d.stampLabel)}</div>` : ""}</div>`;
+  const bar = input.preview
+    ? ""
+    : `<div class="bar"><p>印刷するときは「印刷・PDF で保存」を押してください。</p><span><a class="btn" href="${escapeHtml(input.backHref)}">マイページに戻る</a> <button type="button" class="btn primary" onclick="window.print()">印刷・PDF で保存</button></span></div>`;
   const body = `
-<div class="bar"><p>印刷するときは「印刷・PDF で保存」を押してください。</p><span><a class="btn" href="${escapeHtml(input.backHref)}">マイページに戻る</a> <button type="button" class="btn primary" onclick="window.print()">印刷・PDF で保存</button></span></div>
+${bar}
 <div class="sheet">
   <div class="top"><div>${input.isReissue ? `<span class="reissue">${escapeHtml(input.reissueLabel || "再発行")}</span>` : ""}</div><div>No. ${escapeHtml(input.receiptNumber)}<br/>発行日 ${escapeHtml(japaneseDate(input.issueDate))}</div></div>
-  <h1>領収書</h1>
+  <h1>${escapeHtml(d.title)}</h1>
   <div class="to">${escapeHtml(input.recipientName)}　${escapeHtml(input.recipientSuffix)}</div>
-  <div class="amount">${escapeHtml(yen(input.amount))} −</div>
-  <div class="proviso">但し　${escapeHtml(input.proviso)}</div>
-  <div class="received">上記正に領収いたしました。</div>
-  <div class="bottom">
+  <div class="amount">${escapeHtml(yen(input.amount))}${d.amountSuffix ? ` ${escapeHtml(d.amountSuffix)}` : ""}</div>
+  <div class="proviso">${d.provisoPrefix ? `${escapeHtml(d.provisoPrefix)}　` : ""}${escapeHtml(input.proviso)}</div>
+  ${d.receivedText ? `<div class="received">${escapeHtml(d.receivedText)}</div>` : ""}
+  <div class="bottom${d.issuerAlign === "left" ? " issuer-left" : ""}">
     <div>
       ${taxRows ? `<table><tbody>${taxRows}</tbody></table>${input.tax.estimated ? `<div class="small">※ 返品・返金後の金額に合わせた税額です。</div>` : ""}` : ""}
-      <table><tbody>
-        <tr><td>注文番号</td><td>${escapeHtml(input.orderName)}</td></tr>
-        <tr><td>ご購入日</td><td>${escapeHtml(japaneseDate(input.orderDate))}</td></tr>
-        ${input.locationName ? `<tr><td>ご購入店</td><td>${escapeHtml(input.locationName)}</td></tr>` : ""}
-      </tbody></table>
+      ${orderRows ? `<table><tbody>${orderRows}</tbody></table>` : ""}
     </div>
-    <div class="issuer">${issuerLines.map((l) => `<div>${escapeHtml(l)}</div>`).join("")}</div>
+    ${issuerBlock}
   </div>
+  ${d.footerNote ? `<div class="footer">${escapeHtml(d.footerNote)}</div>` : ""}
 </div>`;
-  return `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="robots" content="noindex"/><title>領収書 ${escapeHtml(input.orderName)}</title><style>${css}</style></head><body>${body}</body></html>`;
+  return `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="robots" content="noindex"/><title>${escapeHtml(d.title)} ${escapeHtml(input.orderName)}</title><style>${css}</style></head><body>${body}</body></html>`;
 }

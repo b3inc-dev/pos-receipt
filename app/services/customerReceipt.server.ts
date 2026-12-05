@@ -16,7 +16,10 @@ import { normalizeTemplateData } from "../utils/receiptTemplateData";
 import {
   checkIssuable,
   CUSTOMER_RECEIPT_DAILY_LIMIT,
+  CUSTOMER_RECEIPT_DESIGN_KEY,
   CUSTOMER_RECEIPT_SETTINGS_KEY,
+  normalizeCustomerReceiptDesign,
+  type CustomerReceiptDesign,
   issuerInfo,
   normalizeCustomerReceiptSettings,
   RECEIPT_SOURCE_CUSTOMER_ACCOUNT,
@@ -39,6 +42,10 @@ type AdminClient = { graphql: (query: string, options?: { variables?: Record<str
 
 export async function getCustomerReceiptSettings(shopId: string): Promise<CustomerReceiptSettings> {
   return normalizeCustomerReceiptSettings(await getAppSetting<unknown>(shopId, CUSTOMER_RECEIPT_SETTINGS_KEY));
+}
+
+export async function getCustomerReceiptDesign(shopId: string): Promise<CustomerReceiptDesign> {
+  return normalizeCustomerReceiptDesign(await getAppSetting<unknown>(shopId, CUSTOMER_RECEIPT_DESIGN_KEY));
 }
 
 const ORDER_QUERY = `#graphql

@@ -17,7 +17,7 @@ import { isInhouseMode } from "../utils/planFeatures.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
 import { StoreBody } from "../components/StoreBody";
 import { TabGroupBar, RECEIPT_TABS } from "../components/TabGroupBar";
-import { AdminBlock, AdminIntro, SaveBar, StateBadge, StatusBanner, SuccessToast } from "../components/admin-ui";
+import { AdminBlock, AdminIntro, SaveBar, SecondaryLink, StateBadge, StatusBanner, SuccessToast } from "../components/admin-ui";
 import { getCustomerReceiptSettings } from "../services/customerReceipt.server";
 import { CUSTOMER_RECEIPT_SETTINGS_KEY, type CustomerReceiptSettings } from "../utils/customerReceipt";
 
@@ -83,6 +83,13 @@ export default function CustomerReceiptPage() {
                 ? "お客様は、ログインしてご自身の注文を開くと発行できます。返品・返金があった注文は返金後の金額で、0 円の注文は発行できません。"
                 : "今はお客様が発行できません。上の「マイページで発行できるようにする」を入れて保存すると始まります。"}
             </p>
+          </AdminBlock>
+          <AdminBlock
+            title="領収書のデザイン"
+            description="お客様に出す A4 の領収書の表題・文字・出す項目・ロゴなどを、プレビューを見ながら直します。"
+            action={<SecondaryLink to={`/app/customer-receipt/design${q}`}>デザインを直す</SecondaryLink>}
+          >
+            <p className="Admin-note">会社名・住所・登録番号は「レシートのデザイン」の領収書の発行者の設定を使います。</p>
           </AdminBlock>
           <AdminBlock
             title="マイページへの置き方"
