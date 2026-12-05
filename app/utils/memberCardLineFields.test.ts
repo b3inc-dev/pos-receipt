@@ -297,3 +297,37 @@ describe("全件スキャンは絞り込みが効く項目だけ（レビュー 
     assert.deepEqual(shop.searches.slice(1), ["metafields.socialplus.line:*"]);
   });
 });
+
+describe("全件スキャンの時間の上限（2026-12-05 の 8 分の全件スキャンで売上サマリーまで止まった件）", () => {
+  const noop = async () => {};
+  const SHOP = "budget.myshopify.com";
+  const customers: Customer[] = [{ id: "gid://shopify/Customer/2", tags: [], fields: { "socialplus.line": LINE_B }, memberId: "M-2" }];
+
+  it("上限を過ぎたら次のページを読まずに THROTTLED（見つからないとは言わない・タグも付けない）", async () => {
+    const shop = fakeAdmin(customers);
+    let t = 0;
+    const result = await getMemberIdByLineId(shop.admin, LINE_B, {
+      sleep: noop,
+      shop: SHOP,
+      fields: parseLineIdFields("socialplus.line"),
+      fullScanBudgetMs: 10,
+      now: () => (t += 100),
+    });
+    assert.deepEqual(result, { ok: false, error: "THROTTLED" });
+    assert.deepEqual(shop.searches, [`tag:"line:${LINE_B.toLowerCase()}"`], "全件スキャンの検索は 1 回も読まない");
+    assert.equal(shop.tagged.length, 0);
+  });
+
+  it("上限の内なら前と同じく見つけてタグを付ける", async () => {
+    const shop = fakeAdmin(customers);
+    const result = await getMemberIdByLineId(shop.admin, LINE_B, {
+      sleep: noop,
+      shop: SHOP,
+      fields: parseLineIdFields("socialplus.line"),
+      fullScanBudgetMs: 10,
+      now: () => 0,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(shop.tagged.length, 1);
+  });
+});
