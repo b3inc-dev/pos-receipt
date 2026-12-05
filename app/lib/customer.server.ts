@@ -107,6 +107,27 @@ export type GetMemberIdResponse = GetMemberIdResult | GetMemberIdError;
 
 const FIRST_PAGE = 250;
 
+/**
+ * 全件スキャンの時間の上限（ミリ秒）。既定 20 秒。
+ * 2026-12-05 14:09〜14:17 の本番で、タグの無い 1 人の全件スキャンが約 8 分続き、
+ * 店の Shopify の読み取りの枠を使い切って売上サマリー（POS・裏の計算）まで Throttled で失敗した。
+ * 上限を過ぎたら探すのをやめて THROTTLED（画面は「混雑しています」）を返し、ほかの読み取りに枠を返す。
+ * env MEMBER_CARD_FULL_SCAN_BUDGET_MS で変えられる（0 以下・数でないときは既定）。
+ */
+export const DEFAULT_FULL_SCAN_BUDGET_MS = 20_000;
+
+function readFullScanBudgetMs(): number {
+  const raw = Number(process.env.MEMBER_CARD_FULL_SCAN_BUDGET_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_FULL_SCAN_BUDGET_MS;
+}
+
+/** 全件スキャンが時間の上限を過ぎた（見つからないとは言えないので THROTTLED にする） */
+class FullScanBudgetExceededError extends Error {
+  constructor() {
+    super("member-card full scan budget exceeded");
+  }
+}
+
 type CustomersJson = {
   data?: {
     customers?: {
@@ -143,7 +164,8 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
  * 最初に値が入っている項目の値（memberCardLineFields.ts の customerLineId）。
  *
  * ファストパス: tag:"line:<lineUserId>" で1回検索（タグ登録済みの場合）。
- * スローパス:  項目ごとに metafields.<namespace>.<key>:* で全件スキャン（並べた順。ページ制限なし）。
+ * スローパス:  項目ごとに metafields.<namespace>.<key>:* で全件スキャン（並べた順。ページ数の制限なし、時間の上限あり＝既定 20 秒）。
+ *              上限を過ぎたら THROTTLED（店全体の Shopify の読み取りの枠を使い切らないため）。
  *              socialplus.line 以外は、定義の絞り込みが効く項目だけ（memberCardFieldFilter.server.ts）。
  *              先の項目を見られなかったら、後の項目は見ずに API_ERROR（別の人を返さない）。
  *              見つかった顧客に line: タグを fire-and-forget で追加し、次回からファストパスが効く。
@@ -151,7 +173,15 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
 export async function getMemberIdByLineId(
   admin: Pick<AdminApiContext, "graphql">,
   lineUserId: string,
-  options: { fields?: readonly LineIdField[]; sleep?: (ms: number) => Promise<void>; shop?: string } = {}
+  options: {
+    fields?: readonly LineIdField[];
+    sleep?: (ms: number) => Promise<void>;
+    shop?: string;
+    /** 全件スキャンの時間の上限（試験用。既定は readFullScanBudgetMs()） */
+    fullScanBudgetMs?: number;
+    /** 今の時刻（試験用） */
+    now?: () => number;
+  } = {}
 ): Promise<GetMemberIdResponse> {
   if (!lineUserId?.trim()) {
     return { ok: false, error: "CUSTOMER_NOT_FOUND" };
@@ -199,7 +229,7 @@ export async function getMemberIdByLineId(
       }
     }
 
-    // ── スローパス: 項目ごとに全件スキャン（件数制限なし）──
+    // ── スローパス: 項目ごとに全件スキャン（件数制限なし・時間の上限あり）──
     // socialplus.line（前からの項目）は main と同じく、定義を確かめずに全件を見る。
     // ほかの項目は、定義で絞り込みが効く（adminFilterable が FILTERABLE）と確かめられたときだけ見る。
     // 効かない項目で全件を見ない（2026-07 までは条件が無視されて全顧客が返り、2026-10 からはエラーになるため）。
@@ -210,6 +240,14 @@ export async function getMemberIdByLineId(
     // 後の項目で見つけた人を返すと、先の項目にいる本人とは別の人を返し、タグまで付けてファストパスで返し続けるため。
     // Throttled を使い切ったときは THROTTLED を返す（定義の読み込みも検索も同じ）。
     console.info("[member-card] Tag miss. Falling back to full scan (last4):", lineIdNorm.slice(-4));
+
+    const now = options.now ?? Date.now;
+    const budgetMs = options.fullScanBudgetMs ?? readFullScanBudgetMs();
+    const scanStartedAt = now();
+    /** 次のページを読む前に呼ぶ。上限を過ぎていたら投げる。 */
+    const checkBudget = () => {
+      if (now() - scanStartedAt > budgetMs) throw new FullScanBudgetExceededError();
+    };
 
     /** 1 項目を全件スキャンする。見つけた人・"none"（いない）・"failed"（見られなかった）を返す。 */
     const scanField = async (
@@ -229,6 +267,7 @@ export async function getMemberIdByLineId(
       let pageCount = 0;
 
       while (true) {
+        checkBudget();
         const json = await runQueryWithRetry(search, cursor);
 
         if (json.errors?.length) {
@@ -272,7 +311,7 @@ export async function getMemberIdByLineId(
       try {
         found = await scanField(field, fieldIndex);
       } catch (err) {
-        if (err instanceof ThrottledExhaustedError) throw err;
+        if (err instanceof ThrottledExhaustedError || err instanceof FullScanBudgetExceededError) throw err;
         console.error("[member-card] Full scan failed for", fieldLabel(field), err instanceof Error ? err.message : err);
         found = "failed";
       }
@@ -300,6 +339,10 @@ export async function getMemberIdByLineId(
     return { ok: false, error: "CUSTOMER_NOT_FOUND" };
   } catch (err) {
     if (err instanceof ThrottledExhaustedError) {
+      return { ok: false, error: "THROTTLED" };
+    }
+    if (err instanceof FullScanBudgetExceededError) {
+      console.warn("[member-card] Full scan stopped: time budget exceeded. sub (last4):", lineIdNorm.slice(-4));
       return { ok: false, error: "THROTTLED" };
     }
     console.error("getMemberIdByLineId error:", err);
