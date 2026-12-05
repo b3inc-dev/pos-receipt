@@ -60,7 +60,10 @@ const ORDER_QUERY = `#graphql
       customer { id }
       totalPriceSet { shopMoney { amount currencyCode } }
       totalRefundedSet { shopMoney { amount currencyCode } }
+      currentTotalPriceSet { shopMoney { amount currencyCode } }
+      netPaymentSet { shopMoney { amount currencyCode } }
       taxLines { rate priceSet { shopMoney { amount currencyCode } } }
+      currentTaxLines { rate priceSet { shopMoney { amount currencyCode } } }
       retailLocation { id name }
     }
   }
@@ -135,7 +138,7 @@ export type CustomerReceiptContext = {
 
 export type ContextResult =
   | { ok: true; ctx: CustomerReceiptContext }
-  | { ok: false; reason: "not_found" | "not_owner" | "unpaid" | "zero" };
+  | { ok: false; reason: "not_found" | "not_owner" | "unpaid" | "cancelled" | "zero" };
 
 /** 注文を読み、お客様が出せるかを確かめる（画面を出すときと発行するときの両方で使う） */
 export async function customerReceiptContext(
@@ -208,59 +211,82 @@ export async function issueCustomerReceipt(input: {
     isReissue: row.isReissue,
   });
 
-  if (input.idempotencyKey) {
-    const existing = await prisma.receiptIssue.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
-    if (existing && existing.shopId === input.shopId && existing.orderId === orderNumericId) {
-      return { ok: true, issue: toResult(existing) };
-    }
-    if (existing) input = { ...input, idempotencyKey: null };
-  }
-
-  const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const recent = await prisma.receiptIssue.count({
-    where: { shopId: input.shopId, orderId: orderNumericId, source: RECEIPT_SOURCE_CUSTOMER_ACCOUNT, createdAt: { gte: since } },
-  });
-  if (recent >= CUSTOMER_RECEIPT_DAILY_LIMIT) return { ok: false, reason: "limit" };
-
+  const sameOrder = (row: { shopId: string; orderId: string }) => row.shopId === input.shopId && row.orderId === orderNumericId;
   const locationName = ctx.order.retailLocation?.name ?? "";
-  const issued = await prisma.$transaction(async (tx) => {
-    // 発行済みは店と共通: 送る直前にもう一度数える（画面を開いたあとに店で出した分も入れる）
-    const before = await tx.receiptIssue.count({ where: { shopId: input.shopId, orderId: orderNumericId } });
-    const created = await tx.receiptIssue.create({
-      data: {
-        shopId: input.shopId,
-        orderId: orderNumericId,
-        orderName: ctx.order.name,
-        locationId: ctx.order.retailLocation?.id ?? "",
-        recipientName: input.recipientName,
-        proviso: input.proviso,
-        amount: ctx.amount,
-        currency: ctx.currency,
-        templateId: input.templateId,
-        templateVersion: input.templateVersion,
-        isReissue: before > 0,
-        createdBy: null,
-        createdByStaffId: null,
-        source: RECEIPT_SOURCE_CUSTOMER_ACCOUNT,
-        idempotencyKey: input.idempotencyKey,
-      },
-    });
-    const issueDate = receiptIssueDateInTimeZone(created.createdAt, ctx.timezone);
-    // 店の管理画面・POS から刷り直せるよう、POS と同じ紙（58/80mm）の形も残す
-    const printSnapshotJson = encodeReceiptPrintSnapshot({
-      locationName,
-      templateData: input.templateData,
-      issueDate,
-      renderedHtmlByPaperWidth: renderReceiptHtmlByPaperWidth(
-        { ...created, proviso: created.proviso ?? input.proviso },
+  type Outcome = { kind: "issued"; row: Parameters<typeof toResult>[0] } | { kind: "limit" };
+  let outcome: Outcome;
+  try {
+    outcome = await prisma.$transaction(async (tx): Promise<Outcome> => {
+      // 同じ注文の発行を 1 つずつ順に並べる（2 つのタブから同時に押しても、再発行の判定と回数の上限がずれない）。
+      // 鍵はトランザクションの終わりに外れる
+      await tx.$queryRaw`SELECT 1 AS ok FROM pg_advisory_xact_lock(hashtext(${customerReceiptLockKey(input.shopId, orderNumericId)}))`;
+      let key = input.idempotencyKey;
+      if (key) {
+        const existing = await tx.receiptIssue.findUnique({ where: { idempotencyKey: key } });
+        if (existing && sameOrder(existing)) return { kind: "issued", row: existing };
+        if (existing) key = null;
+      }
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const recent = await tx.receiptIssue.count({
+        where: { shopId: input.shopId, orderId: orderNumericId, source: RECEIPT_SOURCE_CUSTOMER_ACCOUNT, createdAt: { gte: since } },
+      });
+      if (recent >= CUSTOMER_RECEIPT_DAILY_LIMIT) return { kind: "limit" };
+      // 発行済みは店と共通: 送る直前に数える（画面を開いたあとに店で出した分も入れる）
+      const before = await tx.receiptIssue.count({ where: { shopId: input.shopId, orderId: orderNumericId } });
+      const created = await tx.receiptIssue.create({
+        data: {
+          shopId: input.shopId,
+          orderId: orderNumericId,
+          orderName: ctx.order.name,
+          locationId: ctx.order.retailLocation?.id ?? "",
+          recipientName: input.recipientName,
+          proviso: input.proviso,
+          amount: ctx.amount,
+          currency: ctx.currency,
+          templateId: input.templateId,
+          templateVersion: input.templateVersion,
+          isReissue: before > 0,
+          createdBy: null,
+          createdByStaffId: null,
+          source: RECEIPT_SOURCE_CUSTOMER_ACCOUNT,
+          idempotencyKey: key,
+        },
+      });
+      const issueDate = receiptIssueDateInTimeZone(created.createdAt, ctx.timezone);
+      // 店の管理画面・POS から刷り直せるよう、POS と同じ紙（58/80mm）の形も残す
+      const printSnapshotJson = encodeReceiptPrintSnapshot({
         locationName,
-        input.templateData,
+        templateData: input.templateData,
         issueDate,
-      ),
+        renderedHtmlByPaperWidth: renderReceiptHtmlByPaperWidth(
+          { ...created, proviso: created.proviso ?? input.proviso },
+          locationName,
+          input.templateData,
+          issueDate,
+        ),
+      });
+      return { kind: "issued", row: await tx.receiptIssue.update({ where: { id: created.id }, data: { printSnapshotJson } }) };
     });
-    return tx.receiptIssue.update({ where: { id: created.id }, data: { printSnapshotJson } });
-  });
+  } catch (error) {
+    // 同じキーの送信が別の注文の鍵の下で同時に入った（一意の制約）: 先に入った 1 枚を返す
+    if (isUniqueViolation(error) && input.idempotencyKey) {
+      const existing = await prisma.receiptIssue.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
+      if (existing && sameOrder(existing)) return { ok: true, issue: toResult(existing) };
+    }
+    throw error;
+  }
+  if (outcome.kind === "limit") return { ok: false, reason: "limit" };
+  const issued = outcome.row;
   return { ok: true, issue: toResult(issued) };
+}
+
+/** 注文ごとの順番待ちの鍵の名前（店と注文で 1 つ） */
+export function customerReceiptLockKey(shopId: string, orderNumericId: string): string {
+  return `customer-receipt:${shopId}:${orderNumericId}`;
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "P2002");
 }
 
 export function customerTaxBreakdown(ctx: CustomerReceiptContext) {

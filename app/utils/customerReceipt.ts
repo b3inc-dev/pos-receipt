@@ -69,15 +69,26 @@ export type CustomerReceiptOrder = {
   cancelledAt?: string | null;
   displayFinancialStatus?: string | null;
   customer?: { id?: string | null } | null;
+  /** 注文したときの合計（返品・編集の前） */
   totalPriceSet?: Money;
   totalRefundedSet?: Money;
+  /** 返品・編集のあとの合計 */
+  currentTotalPriceSet?: Money;
+  /** 受け取った額 − 返金した額 */
+  netPaymentSet?: Money;
   taxLines?: { rate?: number | null; priceSet?: Money }[] | null;
+  /** 返品・編集のあとの税 */
+  currentTaxLines?: { rate?: number | null; priceSet?: Money }[] | null;
   retailLocation?: { id?: string | null; name?: string | null } | null;
 };
 
 function money(m: Money): number {
   const n = Number(m?.shopMoney?.amount ?? 0);
   return Number.isFinite(n) ? n : 0;
+}
+
+function hasMoney(m: Money): boolean {
+  return m?.shopMoney?.amount !== undefined && m?.shopMoney?.amount !== null && m?.shopMoney?.amount !== "";
 }
 
 /** 数字だけの ID（gid://shopify/Order/123 → 123） */
@@ -94,79 +105,91 @@ export function isOrderOwnedBy(order: Pick<CustomerReceiptOrder, "customer">, cu
   return want !== "" && have !== "" && want === have;
 }
 
-/** 入金が済んでいない注文（領収書を出さない） */
-const UNPAID_STATUSES = new Set(["PENDING", "AUTHORIZED", "VOIDED", "EXPIRED"]);
+/** 入金が済んでいない注文（一部だけの入金も含む。領収書を出さない。T 2026-12-06） */
+const UNPAID_STATUSES = new Set(["PENDING", "AUTHORIZED", "PARTIALLY_PAID", "VOIDED", "EXPIRED"]);
 
-/** 返金後の金額（受け取った合計 − 返金の合計）。円未満は丸める */
-export function amountAfterRefund(order: Pick<CustomerReceiptOrder, "totalPriceSet" | "totalRefundedSet">): number {
-  const v = money(order.totalPriceSet) - money(order.totalRefundedSet);
-  return Math.max(0, Math.round(v));
+/**
+ * 返金後の金額（T 2026-12-06）。次の小さいほう（円未満は丸める）:
+ * - 受け取った額 − 返金した額（netPaymentSet。読めなければ 注文の合計 − 返金の合計）
+ * - 返品・編集のあとの合計（currentTotalPriceSet。商品券の釣りなどで受け取りが合計より多いときに合計で止める）
+ * 金額だけ返した返金は currentTotal に入らないので、受け取りの側で引かれる。交換（返して足す）は両方が後の合計になる。
+ */
+export function amountAfterRefund(
+  order: Pick<CustomerReceiptOrder, "totalPriceSet" | "totalRefundedSet" | "currentTotalPriceSet" | "netPaymentSet">,
+): number {
+  const received = hasMoney(order.netPaymentSet)
+    ? money(order.netPaymentSet)
+    : money(order.totalPriceSet) - money(order.totalRefundedSet);
+  const current = hasMoney(order.currentTotalPriceSet) ? money(order.currentTotalPriceSet) : money(order.totalPriceSet);
+  return Math.max(0, Math.round(Math.min(received, current)));
 }
 
 export type IssuableCheck =
   | { ok: true; amount: number; currency: string }
-  | { ok: false; reason: "not_owner" | "unpaid" | "zero" };
+  | { ok: false; reason: "not_owner" | "unpaid" | "cancelled" | "zero" };
 
-/** この注文の領収書をお客様が出せるか（本人の注文・入金済み・返金後の金額が 0 円より大きい） */
+/** この注文の領収書をお客様が出せるか（本人の注文・取り消していない・入金済み・返金後の金額が 0 円より大きい） */
 export function checkIssuable(order: CustomerReceiptOrder, customerId: string): IssuableCheck {
   if (!isOrderOwnedBy(order, customerId)) return { ok: false, reason: "not_owner" };
+  if (order.cancelledAt) return { ok: false, reason: "cancelled" };
   if (UNPAID_STATUSES.has(String(order.displayFinancialStatus ?? "").toUpperCase())) return { ok: false, reason: "unpaid" };
   const amount = amountAfterRefund(order);
   if (amount <= 0) return { ok: false, reason: "zero" };
   return { ok: true, amount, currency: order.totalPriceSet?.shopMoney?.currencyCode || "JPY" };
 }
 
-export const NOT_ISSUABLE_MESSAGES: Record<"not_owner" | "unpaid" | "zero" | "disabled" | "not_found" | "limit", string> = {
-  not_owner: "この注文の領収書は、ご注文いただいたお客様のアカウントからだけ発行できます。",
-  not_found: "注文が見つかりませんでした。マイページの購入履歴から開き直してください。",
+/**
+ * お客様に出す理由。他人の注文と無い注文は同じ文・同じ返事にする（注文があるかを外から分からないように）。
+ */
+export const NOT_ISSUABLE_MESSAGES: Record<"not_owner" | "unpaid" | "cancelled" | "zero" | "disabled" | "not_found" | "limit" | "busy", string> = {
+  not_owner: "この注文の領収書は発行できません。ご注文いただいたアカウントでログインし、マイページの購入履歴から開き直してください。",
+  not_found: "この注文の領収書は発行できません。ご注文いただいたアカウントでログインし、マイページの購入履歴から開き直してください。",
   unpaid: "お支払いが済んでいないため、領収書を発行できません。",
+  cancelled: "取り消した注文のため、領収書を発行できません。",
   zero: "返品・返金により金額が 0 円のため、領収書を発行できません。",
   disabled: "このお店では、マイページから領収書を発行できません。",
   limit: "この注文の領収書を何度も発行しているため、しばらくしてからもう一度お試しください。",
+  busy: "ただいま混み合っています。少し待ってからもう一度お試しください。",
 };
 
 /**
- * 税率ごとの内訳（インボイスの簡易な形: 税率ごとの対価の合計と税額）。
- * - 返金が無いとき: 注文の税の行のまま
- * - 返金があるとき: 返金後の金額の割合で各税率を小さくする（返金の明細から税率ごとに引くのではないので、目安）
- * 対価は税込。税率が 1 つなら領収書の金額そのもの、2 つ以上なら税額から逆算して、残りを最後の税率に寄せる。
+ * 税率ごとの内訳（インボイスの簡易な形: 税率ごとの対価の合計（税込）と税額）。
+ * - 税は返品・編集のあとの税（currentTaxLines。無ければ注文の税）
+ * - 金額だけの返金で領収書の金額が後の合計より小さいときは、その割合で小さくする（目安の印を付ける）
+ * - 各税率の対価は税額から逆算する。端数（税率ごとに数円）は最後の税率に寄せ、それより大きい残りは「対象外」の行にする
+ *   （ギフトカードの販売・税のかからない物を 10% の対象に入れない）
+ * ratePercent 0 の行 = 対象外（税額 0）
  */
 export type TaxBreakdownRow = { ratePercent: number; base: number; tax: number };
 
-export function taxBreakdown(order: Pick<CustomerReceiptOrder, "taxLines" | "totalPriceSet">, amount: number): {
-  rows: TaxBreakdownRow[];
-  estimated: boolean;
-} {
+export function taxBreakdown(
+  order: Pick<CustomerReceiptOrder, "taxLines" | "currentTaxLines" | "totalPriceSet" | "currentTotalPriceSet">,
+  amount: number,
+): { rows: TaxBreakdownRow[]; estimated: boolean } {
+  const lines = order.currentTaxLines ?? order.taxLines ?? [];
   const byRate = new Map<number, number>();
-  for (const line of order.taxLines ?? []) {
+  for (const line of lines) {
     const rate = Number(line?.rate ?? 0);
     if (!Number.isFinite(rate) || rate <= 0) continue;
     const key = Math.round(rate * 10000) / 10000;
     byRate.set(key, (byRate.get(key) ?? 0) + money(line?.priceSet));
   }
-  const total = money(order.totalPriceSet);
+  const total = hasMoney(order.currentTotalPriceSet) ? money(order.currentTotalPriceSet) : money(order.totalPriceSet);
   const ratio = total > 0 ? Math.min(1, amount / total) : 1;
   const estimated = ratio < 1;
-  const rates = [...byRate.keys()].sort((a, b) => b - a);
+  const rates = [...byRate.keys()].filter((r) => (byRate.get(r) ?? 0) > 0).sort((a, b) => b - a);
   if (rates.length === 0) return { rows: [], estimated: false };
-  const rows: TaxBreakdownRow[] = rates.map((rate) => ({
-    ratePercent: Math.round(rate * 1000) / 10,
-    tax: Math.floor((byRate.get(rate) ?? 0) * ratio),
-    base: 0,
-  }));
-  if (rows.length === 1) {
-    rows[0].base = amount;
+  const rows: TaxBreakdownRow[] = rates.map((rate) => {
+    const tax = Math.floor((byRate.get(rate) ?? 0) * ratio);
+    return { ratePercent: Math.round(rate * 1000) / 10, tax, base: Math.round((tax * (1 + rate)) / rate) };
+  });
+  // 税の端数で逆算の対価は数円ずれる（税 1 円 ≒ 対価 11〜14 円）。その幅までは最後の税率に寄せる
+  const tolerance = rates.reduce((sum, r) => sum + Math.ceil((1 + r) / r), 0);
+  const rest = amount - rows.reduce((sum, r) => sum + r.base, 0);
+  if (Math.abs(rest) <= tolerance || rest < 0) {
+    rows[rows.length - 1].base = Math.max(0, rows[rows.length - 1].base + rest);
   } else {
-    let rest = amount;
-    rows.forEach((row, i) => {
-      if (i === rows.length - 1) {
-        row.base = Math.max(0, rest);
-        return;
-      }
-      const r = row.ratePercent / 100;
-      row.base = Math.round((row.tax * (1 + r)) / r);
-      rest -= row.base;
-    });
+    rows.push({ ratePercent: 0, base: rest, tax: 0 });
   }
   return { rows, estimated };
 }
@@ -500,7 +523,11 @@ export function renderA4ReceiptPage(input: {
   const d = input.design ?? DEFAULT_CUSTOMER_RECEIPT_DESIGN;
   const taxRows = d.showTax
     ? input.tax.rows
-        .map((r) => `<tr><td>${escapeHtml(`${r.ratePercent}%対象`)}</td><td class="num">${escapeHtml(yen(r.base))}</td><td>うち消費税</td><td class="num">${escapeHtml(yen(r.tax))}</td></tr>`)
+        .map((r) =>
+          r.ratePercent > 0
+            ? `<tr><td>${escapeHtml(`${r.ratePercent}%対象`)}</td><td class="num">${escapeHtml(yen(r.base))}</td><td>うち消費税</td><td class="num">${escapeHtml(yen(r.tax))}</td></tr>`
+            : `<tr><td>対象外</td><td class="num">${escapeHtml(yen(r.base))}</td><td></td><td></td></tr>`,
+        )
         .join("")
     : "";
   const issuerLines = [
@@ -577,3 +604,28 @@ ${bar}
 </div>`;
   return `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="robots" content="noindex"/><title>${escapeHtml(d.title)} ${escapeHtml(input.orderName)}</title><style>${css}</style></head><body>${body}</body></html>`;
 }
+
+// ── 画面を開く回数の上限（お客様ごと・1 分。Shopify の読み取りの枠を守る） ─────────────
+
+/** 1 つのサーバーの中で数える（複数台にしたときは台ごと）。超えたら false */
+export function createRateLimiter(limit: number, windowMs: number) {
+  const hits = new Map<string, number[]>();
+  return function allow(key: string, now = Date.now()): boolean {
+    const since = now - windowMs;
+    const list = (hits.get(key) ?? []).filter((t) => t > since);
+    if (list.length >= limit) {
+      hits.set(key, list);
+      return false;
+    }
+    list.push(now);
+    hits.set(key, list);
+    // 古い鍵を時々片付ける（覚える量を増やし続けない）
+    if (hits.size > 5000) {
+      for (const [k, v] of hits) if (!v.some((t) => t > since)) hits.delete(k);
+    }
+    return true;
+  };
+}
+
+/** 同じお客様が 1 分に開ける回数（入力の画面・発行の両方を数える） */
+export const CUSTOMER_RECEIPT_PER_MINUTE = 20;

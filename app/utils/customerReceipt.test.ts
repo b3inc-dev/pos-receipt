@@ -14,6 +14,7 @@ import {
   renderA4ReceiptPage,
   renderIssueFormPage,
   taxBreakdown,
+  SAMPLE_A4_INPUT as SAMPLE,
   type CustomerReceiptOrder,
 } from "./customerReceipt";
 import { makeFormToken, verifyFormToken } from "./customerReceiptToken.server";
@@ -191,4 +192,47 @@ test("A4 のデザインを紙面に当てる: 表題・項目の出し入れ・
   assert.match(html, /お問い合わせ: 06-0000-0000/);
   assert.doesNotMatch(html, /印刷・PDF で保存/);
   assert.doesNotMatch(html, /但し　/);
+});
+
+test("見直し 1: 一部だけの入金・取り消した注文は出さない。金額は受け取り − 返金 と 返品後の合計 の小さいほう", async () => {
+  assert.deepEqual(checkIssuable(order({ displayFinancialStatus: "PARTIALLY_PAID" }), "55"), { ok: false, reason: "unpaid" });
+  assert.deepEqual(checkIssuable(order({ cancelledAt: "2026-12-02T00:00:00Z" }), "55"), { ok: false, reason: "cancelled" });
+  // 金額だけの返金（品物は返さない）: 返品後の合計は 11000 のまま、受け取り − 返金 = 10000
+  assert.equal(amountAfterRefund(order({ currentTotalPriceSet: m(11000), netPaymentSet: m(10000), totalRefundedSet: m(1000) })), 10000);
+  // 交換（11000 を返して 13200 を足し、差額 2200 を受け取る）: どちらも 13200
+  assert.equal(amountAfterRefund(order({ currentTotalPriceSet: m(13200), netPaymentSet: m(13200) })), 13200);
+  // 商品券の釣り（受け取りが合計より多い）: 合計で止める
+  assert.equal(amountAfterRefund(order({ currentTotalPriceSet: m(11000), netPaymentSet: m(12000) })), 11000);
+  // 一部返品（3300 の品を返品）: 両方 7700
+  assert.equal(amountAfterRefund(order({ currentTotalPriceSet: m(7700), netPaymentSet: m(7700), totalRefundedSet: m(3300) })), 7700);
+});
+
+test("見直し 2・5: 税は返品後の税で出し、税のかからない分は「対象外」に分ける", () => {
+  const afterReturn = taxBreakdown(
+    order({ currentTotalPriceSet: m(7700), currentTaxLines: [{ rate: 0.1, priceSet: m(700) }] }),
+    7700,
+  );
+  assert.deepEqual(afterReturn, { rows: [{ ratePercent: 10, base: 7700, tax: 700 }], estimated: false });
+  // 11000 の品（税 1000）+ 5000 のギフトカード（税なし）
+  const withGiftCard = taxBreakdown(order({ currentTotalPriceSet: m(16000), currentTaxLines: [{ rate: 0.1, priceSet: m(1000) }] }), 16000);
+  assert.deepEqual(withGiftCard.rows, [
+    { ratePercent: 10, base: 11000, tax: 1000 },
+    { ratePercent: 0, base: 5000, tax: 0 },
+  ]);
+  // 端数（税の切り捨てで逆算が数円ずれる）は 10% に寄せる
+  const rounding = taxBreakdown(order({ currentTotalPriceSet: m(1099), currentTaxLines: [{ rate: 0.1, priceSet: m(99) }] }), 1099);
+  assert.deepEqual(rounding.rows, [{ ratePercent: 10, base: 1099, tax: 99 }]);
+  const html = renderA4ReceiptPage({ ...(SAMPLE as Parameters<typeof renderA4ReceiptPage>[0]), tax: withGiftCard, preview: true });
+  assert.match(html, /<td>対象外<\/td><td class="num">¥5,000<\/td>/);
+});
+
+test("見直し 6: 他人の注文と無い注文は同じ文。お客様ごとの 1 分の回数の上限", async () => {
+  const { NOT_ISSUABLE_MESSAGES, createRateLimiter } = await import("./customerReceipt");
+  assert.equal(NOT_ISSUABLE_MESSAGES.not_owner, NOT_ISSUABLE_MESSAGES.not_found);
+  const allow = createRateLimiter(2, 60_000);
+  assert.equal(allow("a", 0), true);
+  assert.equal(allow("a", 1), true);
+  assert.equal(allow("a", 2), false);
+  assert.equal(allow("b", 2), true);
+  assert.equal(allow("a", 60_001), true);
 });

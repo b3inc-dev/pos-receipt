@@ -11,6 +11,8 @@ import { authenticate } from "../shopify.server";
 import { resolveShop } from "../utils/shopResolver.server";
 import {
   cleanCustomerText,
+  createRateLimiter,
+  CUSTOMER_RECEIPT_PER_MINUTE,
   NOT_ISSUABLE_MESSAGES,
   numericId,
   PROVISO_MAX_LENGTH,
@@ -30,6 +32,9 @@ import {
 } from "./customerReceipt.server";
 
 const BACK_HREF = "/account";
+
+/** お客様ごとに 1 分に開ける回数（注文番号を変えて開き続けて Shopify の読み取りの枠を使い切らないように） */
+const allowCustomer = createRateLimiter(CUSTOMER_RECEIPT_PER_MINUTE, 60_000);
 
 function html(body: string, status = 200): Response {
   return new Response(body, {
@@ -93,6 +98,7 @@ async function prepare(request: Request): Promise<Prepared> {
       ),
     };
   }
+  if (!allowCustomer(`${session.shop}|${customerId}`)) return { done: message("busy", 429) };
   return { shopId: shop.id, shopDomain: session.shop, admin, customerId, orderId, selfPath, settings };
 }
 
@@ -106,7 +112,8 @@ export async function customerReceiptProxyLoader(request: Request): Promise<Resp
   const p = await prepare(request);
   if (p.done) return p.done;
   const result = await customerReceiptContext(p.admin, p.shopId, p.orderId, p.customerId);
-  if (!result.ok) return message(result.reason, result.reason === "not_owner" ? 403 : 200);
+  // 他人の注文と無い注文は同じ返事（注文があるかを外から分からないように）
+  if (!result.ok) return message(result.reason);
   const { ctx } = result;
   const design = await receiptDesign(p.shopId, ctx.shopName);
   return html(
@@ -144,7 +151,8 @@ export async function customerReceiptProxyAction(request: Request): Promise<Resp
     );
   }
   const result = await customerReceiptContext(p.admin, p.shopId, p.orderId, p.customerId);
-  if (!result.ok) return message(result.reason, result.reason === "not_owner" ? 403 : 200);
+  // 他人の注文と無い注文は同じ返事（注文があるかを外から分からないように）
+  if (!result.ok) return message(result.reason);
   const { ctx } = result;
   const design = await receiptDesign(p.shopId, ctx.shopName);
   const defaultProviso = design.templateData.defaultProviso || "お買上品代として";
