@@ -313,6 +313,8 @@ model ReceiptIssue {
   createdBy         String? // 発行者の名前（発行した時点で「スタッフ名」に登録があれば）。POS からの自由入力は受けない
   createdByStaffId  String? // 発行者＝領収書を発行した人（POS でピン留め中のスタッフ、無ければログイン中のユーザー）の ID
   idempotencyKey    String?  @unique // クライアント生成UUID。同一キーは重複発行しない
+  /// どこで発行したか: pos（POS・今までの分）/ customer_account（お客様がマイページから）
+  source            String   @default("pos")
   createdAt         DateTime @default(now())
 
   @@index([shopId, orderId])

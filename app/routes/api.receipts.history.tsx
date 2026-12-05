@@ -25,6 +25,7 @@ import { normalizeLocationIdForQuery } from "../utils/orderSearchQuery";
 import { isYmd, parseHistoryLimit } from "../utils/receiptHistoryParams";
 import { getAppSetting } from "../utils/appSettings.server";
 import { formatReceiptIssuer, parseStaffNameMap, STAFF_DISPLAY_NAMES_SETTING_KEY } from "../utils/receiptIssuer";
+import { RECEIPT_SOURCE_CUSTOMER_ACCOUNT } from "../utils/customerReceipt";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   try {
@@ -102,7 +103,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
         templateVersion: r.templateVersion,
         createdBy: r.createdBy,
         createdByStaffId: r.createdByStaffId,
-        issuerLabel: formatReceiptIssuer(r.createdBy, r.createdByStaffId, staffNames),
+        // POS の履歴にも、お客様がマイページから出した分を「マイページ（お客様）」と出す（発行済みは店と共通）
+        source: r.source,
+        issuerLabel: r.source === RECEIPT_SOURCE_CUSTOMER_ACCOUNT
+          ? "マイページ（お客様）"
+          : formatReceiptIssuer(r.createdBy, r.createdByStaffId, staffNames),
         createdAt: r.createdAt.toISOString(),
         // 一覧の「今日 18:14」「11月20日 19:04」用（店のタイムゾーン）
         localDate: getCalendarDateStringInTimeZone(r.createdAt, timezone),

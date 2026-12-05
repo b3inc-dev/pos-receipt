@@ -44,6 +44,7 @@ export function TabGroupBar({ tabs }: TabGroupBarProps) {
 export const RECEIPT_TABS: TabItem[] = [
   { path: "/app/receipt-layouts", label: "レシートのデザイン" },
   { path: "/app/receipt-history", label: "領収書履歴" },
+  { path: "/app/customer-receipt", label: "マイページの領収書" },
   { path: "/app/print-settings", label: "印字設定" },
 ];
 
