@@ -298,36 +298,46 @@ describe("全件スキャンは絞り込みが効く項目だけ（レビュー 
   });
 });
 
-describe("全件スキャンの時間の上限（2026-12-05 の 8 分の全件スキャンで売上サマリーまで止まった件）", () => {
+describe("会員証の画面はタグだけ・裏の仕事は小さいページで読む（2026-12-05 の 8 分の全件スキャンの件）", () => {
   const noop = async () => {};
-  const SHOP = "budget.myshopify.com";
+  const SHOP = "lookup.myshopify.com";
   const customers: Customer[] = [{ id: "gid://shopify/Customer/2", tags: [], fields: { "socialplus.line": LINE_B }, memberId: "M-2" }];
 
-  it("上限を過ぎたら次のページを読まずに THROTTLED（見つからないとは言わない・タグも付けない）", async () => {
+  it("tagOnly: タグで見つからなければ全件を読まずに NEEDS_LOOKUP（タグも付けない）", async () => {
     const shop = fakeAdmin(customers);
-    let t = 0;
-    const result = await getMemberIdByLineId(shop.admin, LINE_B, {
-      sleep: noop,
-      shop: SHOP,
-      fields: parseLineIdFields("socialplus.line"),
-      fullScanBudgetMs: 10,
-      now: () => (t += 100),
-    });
-    assert.deepEqual(result, { ok: false, error: "THROTTLED" });
-    assert.deepEqual(shop.searches, [`tag:"line:${LINE_B.toLowerCase()}"`], "全件スキャンの検索は 1 回も読まない");
+    const result = await getMemberIdByLineId(shop.admin, LINE_B, { sleep: noop, shop: SHOP, tagOnly: true });
+    assert.deepEqual(result, { ok: false, error: "NEEDS_LOOKUP" });
+    assert.deepEqual(shop.searches, [`tag:"line:${LINE_B.toLowerCase()}"`]);
     assert.equal(shop.tagged.length, 0);
   });
 
-  it("上限の内なら前と同じく見つけてタグを付ける", async () => {
+  it("tagOnly でもタグで見つかる人は前と同じく出る", async () => {
+    const shop = fakeAdmin([{ ...customers[0], tags: [`line:${LINE_B.toLowerCase()}`] }]);
+    const result = await getMemberIdByLineId(shop.admin, LINE_B, { sleep: noop, shop: SHOP, tagOnly: true });
+    assert.ok(result.ok && result.memberId === "M-2" && result.customerId === "gid://shopify/Customer/2");
+  });
+
+  it("全件スキャンは pageSize で読み、1 ページごとに onPage を呼ぶ。見つけた顧客 ID を返す", async () => {
     const shop = fakeAdmin(customers);
-    const result = await getMemberIdByLineId(shop.admin, LINE_B, {
+    const sizes: unknown[] = [];
+    const wrapped = {
+      graphql: (q: string, o?: { variables?: Record<string, unknown> }) => {
+        if (o?.variables && "first" in o.variables) sizes.push(o.variables.first);
+        return (shop.admin as unknown as { graphql: typeof wrapped.graphql }).graphql(q, o);
+      },
+    } as unknown as Parameters<typeof getMemberIdByLineId>[0];
+    let pages = 0;
+    const result = await getMemberIdByLineId(wrapped, LINE_B, {
       sleep: noop,
       shop: SHOP,
       fields: parseLineIdFields("socialplus.line"),
-      fullScanBudgetMs: 10,
-      now: () => 0,
+      pageSize: 50,
+      onPage: async () => {
+        pages += 1;
+      },
     });
-    assert.equal(result.ok, true);
-    assert.equal(shop.tagged.length, 1);
+    assert.ok(result.ok && result.customerId === "gid://shopify/Customer/2");
+    assert.equal(pages, 1);
+    assert.deepEqual(sizes, [50, 50], "タグの検索も全件も 50 人");
   });
 });

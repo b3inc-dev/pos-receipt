@@ -7,13 +7,48 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { unauthenticated } from "../shopify.server";
 import { verifyLineIdToken } from "../lib/line.server";
 import {
+  getMemberByCustomerId,
   getMemberIdByLineId,
   type GetMemberIdResponse,
 } from "../lib/customer.server";
 import { isInhouseMode } from "../utils/planFeatures.server";
+import {
+  backgroundLookupDisabled,
+  enqueueMemberCardLookup,
+  forgetCustomerId,
+  rememberedCustomerId,
+  rememberedNotFound,
+} from "../services/memberCardLookupQueue.server";
+
+/**
+ * 会員を探す。裏の探し直しが使えるときは、画面ではタグ（と裏で見つけて覚えた顧客 ID）だけを見て、
+ * 見つからなければ裏の仕事に積んで PREPARING を返す（全件スキャンで店の読み取りの枠を使い切らないため。
+ * 2026-12-05 の件）。MEMBER_CARD_BACKGROUND_LOOKUP=0 なら前と同じく画面の中で全件を探す。
+ */
+async function findMember(
+  admin: Parameters<typeof getMemberIdByLineId>[0],
+  shop: string,
+  sub: string,
+): Promise<GetMemberIdResponse | { ok: false; error: "PREPARING" }> {
+  if (backgroundLookupDisabled()) return getMemberIdByLineId(admin, sub, { shop });
+
+  const customerId = rememberedCustomerId(shop, sub);
+  if (customerId) {
+    const byId = await getMemberByCustomerId(admin, customerId, sub);
+    if (byId) return byId;
+    forgetCustomerId(shop, sub);
+  }
+  const tagged = await getMemberIdByLineId(admin, sub, { shop, tagOnly: true });
+  if (tagged.ok || tagged.error !== "NEEDS_LOOKUP") return tagged;
+  if (rememberedNotFound(shop, sub)) return { ok: false, error: "CUSTOMER_NOT_FOUND" };
+  const queued = await enqueueMemberCardLookup(shop, sub);
+  if (!queued) return { ok: false, error: "THROTTLED" };
+  return { ok: false, error: "PREPARING" };
+}
 
 /** ショップごとに会員検索を直列化し、同時 GraphQL 呼び出しを抑えて Throttled を防ぐ */
-const shopMemberCardQueue = new Map<string, Promise<GetMemberIdResponse>>();
+type MemberLookupResponse = GetMemberIdResponse | { ok: false; error: "PREPARING" };
+const shopMemberCardQueue = new Map<string, Promise<MemberLookupResponse>>();
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -99,10 +134,10 @@ export async function action({ request }: ActionFunctionArgs) {
     );
   }
 
-  const memberResult = await ((): Promise<GetMemberIdResponse> => {
+  const memberResult = await ((): Promise<MemberLookupResponse> => {
     const prev = shopMemberCardQueue.get(shop) ?? Promise.resolve();
     const task = prev
-      .then(() => getMemberIdByLineId(admin, verifyResult.sub, { shop }))
+      .then(() => findMember(admin, shop, verifyResult.sub))
       .finally(() => {
         if (shopMemberCardQueue.get(shop) === task) shopMemberCardQueue.delete(shop);
       });
@@ -111,6 +146,10 @@ export async function action({ request }: ActionFunctionArgs) {
   })();
 
   if (!memberResult.ok) {
+    if (memberResult.error === "PREPARING") {
+      // 裏で探している。画面は少しずつ取り直す
+      return jsonResponse({ ok: false, message: "PREPARING" }, { status: 202 });
+    }
     const status =
       memberResult.error === "CUSTOMER_NOT_FOUND"
         ? 404
