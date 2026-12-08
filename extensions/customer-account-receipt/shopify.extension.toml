@@ -1,0 +1,25 @@
+api_version = "2026-07"
+
+# ============================================================
+# 新しいお客様アカウント（マイページ）の注文ページのブロック: 「領収書を発行」
+# ボタンはストアの App Proxy の画面（/apps/<サブパス>/receipt?order=<注文の番号>）を開くだけ。
+# お客様の確かめ・発行・記録はアプリの App Proxy の画面が行う（app/services/customerReceiptProxy.server.ts）。
+# 外への通信はしないので network_access は要らない。
+# 店はお客様アカウントのエディタで、注文ページにこのブロックを置く。手順: docs/CUSTOMER_ACCOUNT_RECEIPT.md
+# ============================================================
+[[extensions]]
+type = "ui_extension"
+name = "領収書の発行"
+handle = "customer-account-receipt"
+description = "マイページの注文ページに「領収書を発行」のボタンを出す"
+
+[[extensions.targeting]]
+module = "./src/OrderReceiptBlock.jsx"
+target = "customer-account.order-status.block.render"
+
+[extensions.settings]
+[[extensions.settings.fields]]
+key = "proxy_subpath"
+type = "single_line_text_field"
+name = "アプリの入口"
+description = "ふつうは空のまま（pos-receipt）。Shopify の管理画面でアプリの入口（App Proxy のサブパス）を変えたときだけ、その名前を入れます。"

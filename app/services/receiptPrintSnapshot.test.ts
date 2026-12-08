@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, test } from "node:test";
 import {
   RECEIPT_PRINT_FORM_VERSION,
   encodeReceiptPrintSnapshot,
   parseReceiptPrintSnapshot,
+  renderReceiptHtmlByPaperWidth,
+  reissueMarks,
   resolveReceiptPrintSnapshot,
+  withReissueMark,
 } from "./receiptPrintSnapshot.server";
 
 describe("receipt print snapshot", () => {
@@ -90,4 +93,26 @@ describe("receipt print snapshot", () => {
     assert.equal(parsed?.renderedHtmlByPaperWidth[58], "old-58");
     assert.equal(parsed?.renderedHtmlByPaperWidth[80], "old-80");
   });
+});
+
+test("再発行の印（T 2026-12-06）: 再発行なら 58/80 の紙のいちばん上に入れる。設定で止められ、文言も選べる", () => {
+  const row = {
+    recipientName: "テスト",
+    proviso: "お買上品代として",
+    amount: 1100,
+    currency: "JPY",
+    createdAt: new Date("2026-12-05T03:00:00Z"),
+    orderName: "#1001",
+  };
+  const first = renderReceiptHtmlByPaperWidth(row, "梅田店", {}, "2026-12-05");
+  assert.doesNotMatch(first[58], /print-mark/);
+  const again = renderReceiptHtmlByPaperWidth({ ...row, isReissue: true }, "梅田店", {}, "2026-12-05");
+  assert.match(again[58], /<body[^>]*><div class="print-mark"[^>]*>.*再発行/);
+  assert.match(again[80], /再発行/);
+  const off = renderReceiptHtmlByPaperWidth({ ...row, isReissue: true }, "梅田店", { showReissueMark: false }, "2026-12-05");
+  assert.doesNotMatch(off[58], /print-mark/);
+  const label = renderReceiptHtmlByPaperWidth({ ...row, isReissue: true }, "梅田店", { reissueLabel: "再発行\n（控）" }, "2026-12-05");
+  assert.match(label[58], /再発行 （控）/);
+  assert.deepEqual(reissueMarks(true, { reissueLabel: "" }), ["再発行"]);
+  assert.match(withReissueMark("<html><body><p>x</p></body></html>", true, {}), /<body><div class="print-mark"/);
 });
