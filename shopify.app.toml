@@ -41,5 +41,18 @@ url = "/apps/member-card"
 prefix = "apps"
 subpath = "member-card"
 
+# 店のページ（App Proxy の会員証 app/routes/apps.member-card.tsx）が外から読む先。
+# 2026-12-08 から、App Proxy を持つアプリはこの宣言がないと新しい版を deploy できない。
+# App Proxy の URL（店のドメイン）と Shopify が配るものは書かない。
+# https://shopify.dev/docs/apps/build/security/storefront/declare-network-access
+[network_access]
+allowed_sources = [
+  "https://static.line-scdn.net",           # LIFF SDK の script
+  "https://cdnjs.cloudflare.com",           # JsBarcode の script
+  "https://pos-receipt-ciara.onrender.com", # 会員情報の API（fetch API_BASE/api/member-card）
+  "https://api.line.me",                    # LIFF SDK が中で呼ぶ先（推測。Network access testing で確かめる）
+]
+allowed_navigation_hosts = ["access.line.me"] # liff.login() のログイン画面（推測）
+
 [auth]
 redirect_urls = [ "https://pos-receipt-ciara.onrender.com" ]
