@@ -442,6 +442,8 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
     CUSTOMER_NOT_LINKED: 'LINE連携済み会員が見つかりません',
     MEMBER_ID_NOT_SET: '会員番号が設定されていません',
     THROTTLED: '混雑しています。しばらくしてからお試しください。',
+    PREPARING_WAIT: '会員証を準備しています。このままお待ちください。',
+    PREPARING: '会員証を準備しています。1〜2 分たってから開き直してください。',
     SYSTEM_ERROR: 'システムエラーが発生しました'
   };
 
@@ -457,6 +459,11 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
       sendTokenToApi(tokenPromise);
     }
   }
+
+  // 裏で会員を探しているあいだ（PREPARING）は、30 秒ごとに 4 回まで取り直す
+  var PREPARING_RETRY_MS = 30000;
+  var PREPARING_RETRY_MAX = 4;
+  var preparingTries = 0;
 
   function sendTokenToApi(idToken) {
     if (!idToken) {
@@ -476,6 +483,10 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
           rankDecisionPurchasePrice: data.rankDecisionPurchasePrice,
           expiringPoints: data.expiringPoints
         });
+      } else if (data.message === 'PREPARING' && preparingTries < PREPARING_RETRY_MAX) {
+        preparingTries += 1;
+        root.innerHTML = '<div class="loading">' + esc(messages.PREPARING_WAIT) + '</div>';
+        setTimeout(function() { sendTokenToApi(idToken); }, PREPARING_RETRY_MS);
       } else {
         showError(messages[data.message] || messages.SYSTEM_ERROR);
       }

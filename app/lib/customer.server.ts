@@ -24,13 +24,10 @@ import {
   type LineIdField,
 } from "../utils/memberCardLineFields";
 
-/** 読む LINE ユーザー ID の項目を別名（lineField0…）で入れた問い合わせ。 */
-export function customersQuery(fields: readonly LineIdField[]): string {
+/** 顧客 1 人ぶんの読む項目（会員番号・LINE の ID・ポイントの項目）。一覧と 1 人読みで同じ物を使う。 */
+function customerNodeFields(fields: readonly LineIdField[]): string {
   const line = lineFieldSelections(fields);
-  return `#graphql
-  query findCustomerByLineId($query: String!, $first: Int!, $after: String, ${line.variableDefs}) {
-    customers(first: $first, query: $query, after: $after) {
-      nodes {
+  return `
         id
         metafield(namespace: "membership", key: "id") {
           value
@@ -63,11 +60,32 @@ export function customersQuery(fields: readonly LineIdField[]): string {
         vipExpiringPoints: metafield(namespace: "vip", key: "expiring_points") {
           value
         }
+      `;
+}
+
+/** 読む LINE ユーザー ID の項目を別名（lineField0…）で入れた問い合わせ。 */
+export function customersQuery(fields: readonly LineIdField[]): string {
+  const line = lineFieldSelections(fields);
+  return `#graphql
+  query findCustomerByLineId($query: String!, $first: Int!, $after: String, ${line.variableDefs}) {
+    customers(first: $first, query: $query, after: $after) {
+      nodes {${customerNodeFields(fields)}
       }
       pageInfo {
         hasNextPage
         endCursor
       }
+    }
+  }
+`;
+}
+
+/** 顧客を ID で 1 人読む（裏の探し直しで見つけた人を、タグの検索の反映を待たずに出すため） */
+export function customerByIdQuery(fields: readonly LineIdField[]): string {
+  const line = lineFieldSelections(fields);
+  return `#graphql
+  query findCustomerById($id: ID!, ${line.variableDefs}) {
+    customer(id: $id) {${customerNodeFields(fields)}
     }
   }
 `;
@@ -96,18 +114,24 @@ export interface GetMemberIdResult {
   expiryDate?: string;
   /** 失効予定ポイント数（同じ日の点数、無ければ vip.expiring_points）。未設定時は undefined */
   expiringPoints?: string;
+  /** 見つけた顧客の ID（裏の探し直しで見つけた人を覚えておくため） */
+  customerId?: string;
 }
 
 export interface GetMemberIdError {
   ok: false;
-  error: "CUSTOMER_NOT_FOUND" | "MEMBER_ID_NOT_SET" | "API_ERROR" | "THROTTLED";
+  /** NEEDS_LOOKUP = タグで見つからなかった（tagOnly のときだけ。全件の探し直しは裏の仕事でする） */
+  error: "CUSTOMER_NOT_FOUND" | "MEMBER_ID_NOT_SET" | "API_ERROR" | "THROTTLED" | "NEEDS_LOOKUP";
 }
 
 export type GetMemberIdResponse = GetMemberIdResult | GetMemberIdError;
 
 const FIRST_PAGE = 250;
 
-type CustomersJson = {
+export type ThrottleStatus = { currentlyAvailable?: number; maximumAvailable?: number; restoreRate?: number };
+
+export type CustomersJson = {
+  extensions?: { cost?: { throttleStatus?: ThrottleStatus } };
   data?: {
     customers?: {
       nodes?: Array<{
@@ -127,12 +151,13 @@ type CustomerNode = {
 
 /** ノードからメンバー情報を組み立てる共通処理 */
 function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdError {
+  const customerId = node?.id;
   const memberIdRaw = node?.metafield?.value;
   const memberId = typeof memberIdRaw === "string" ? memberIdRaw.trim() : undefined;
   if (!memberId) return { ok: false, error: "MEMBER_ID_NOT_SET" };
 
   const { rankName, pointsApproved, rankDecisionPurchasePrice, expiryDate, expiringPoints } = memberMetafieldValues(node);
-  return { ok: true, memberId, rankName, pointsApproved, rankDecisionPurchasePrice, expiryDate, expiringPoints };
+  return { ok: true, memberId, rankName, pointsApproved, rankDecisionPurchasePrice, expiryDate, expiringPoints, customerId };
 }
 
 /**
@@ -144,6 +169,8 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
  *
  * ファストパス: tag:"line:<lineUserId>" で1回検索（タグ登録済みの場合）。
  * スローパス:  項目ごとに metafields.<namespace>.<key>:* で全件スキャン（並べた順。ページ制限なし）。
+ *              会員証の画面（tagOnly）ではしない。裏の仕事（memberCardLookupQueue.server.ts）が、
+ *              読み取りの枠の残りを見ながら小さいページで読む（2026-12-05 の 8 分の全件スキャンで売上サマリーまで止まった件）。
  *              socialplus.line 以外は、定義の絞り込みが効く項目だけ（memberCardFieldFilter.server.ts）。
  *              先の項目を見られなかったら、後の項目は見ずに API_ERROR（別の人を返さない）。
  *              見つかった顧客に line: タグを fire-and-forget で追加し、次回からファストパスが効く。
@@ -151,7 +178,17 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
 export async function getMemberIdByLineId(
   admin: Pick<AdminApiContext, "graphql">,
   lineUserId: string,
-  options: { fields?: readonly LineIdField[]; sleep?: (ms: number) => Promise<void>; shop?: string } = {}
+  options: {
+    fields?: readonly LineIdField[];
+    sleep?: (ms: number) => Promise<void>;
+    shop?: string;
+    /** true: タグで見つからなければ全件を探さずに NEEDS_LOOKUP を返す（会員証の画面。全件は裏の仕事で探す） */
+    tagOnly?: boolean;
+    /** 全件スキャンの 1 ページの人数（既定 250。裏の仕事は小さくして読み取りの枠を少しずつ使う） */
+    pageSize?: number;
+    /** 全件スキャンで 1 ページ読むごとに呼ぶ（裏の仕事が読み取りの枠の残りを見て待つ） */
+    onPage?: (json: CustomersJson) => Promise<void>;
+  } = {}
 ): Promise<GetMemberIdResponse> {
   if (!lineUserId?.trim()) {
     return { ok: false, error: "CUSTOMER_NOT_FOUND" };
@@ -161,6 +198,7 @@ export async function getMemberIdByLineId(
   const wait = options.sleep ?? sleep;
   const query = customersQuery(fields);
   const lineVariables = lineFieldSelections(fields).variables;
+  const pageSize = options.pageSize && options.pageSize > 0 ? Math.min(options.pageSize, FIRST_PAGE) : FIRST_PAGE;
   const lineIdNorm = lineUserId.trim().toLowerCase();
   console.info("[member-card] Searching for LINE sub (last4):", lineIdNorm.slice(-4));
 
@@ -171,7 +209,7 @@ export async function getMemberIdByLineId(
 
   const runQuery = async (search: string, after: string | null): Promise<CustomersJson> => {
     const res = await admin.graphql(query, {
-      variables: { query: search, first: FIRST_PAGE, after, ...lineVariables },
+      variables: { query: search, first: pageSize, after, ...lineVariables },
     });
     return (await res.json()) as CustomersJson;
   };
@@ -181,7 +219,7 @@ export async function getMemberIdByLineId(
     adminGraphqlWithRetry<CustomersJson>(
       admin as unknown as AdminGraphqlClient,
       query,
-      { variables: { query: search, first: FIRST_PAGE, after, ...lineVariables } },
+      { variables: { query: search, first: pageSize, after, ...lineVariables } },
       "member-card customers",
       { sleep: wait }
     );
@@ -209,6 +247,10 @@ export async function getMemberIdByLineId(
     // 「投げる」ので、投げられたときも同じ）は、後の項目へ進まずに API_ERROR を返す（固く倒す。レビュー #36 の P2-1）。
     // 後の項目で見つけた人を返すと、先の項目にいる本人とは別の人を返し、タグまで付けてファストパスで返し続けるため。
     // Throttled を使い切ったときは THROTTLED を返す（定義の読み込みも検索も同じ）。
+    if (options.tagOnly) {
+      console.info("[member-card] Tag miss (last4):", lineIdNorm.slice(-4));
+      return { ok: false, error: "NEEDS_LOOKUP" };
+    }
     console.info("[member-card] Tag miss. Falling back to full scan (last4):", lineIdNorm.slice(-4));
 
     /** 1 項目を全件スキャンする。見つけた人・"none"（いない）・"failed"（見られなかった）を返す。 */
@@ -230,6 +272,7 @@ export async function getMemberIdByLineId(
 
       while (true) {
         const json = await runQueryWithRetry(search, cursor);
+        if (options.onPage) await options.onPage(json);
 
         if (json.errors?.length) {
           // 本文で errors を返す client のとき（@shopify/shopify-api は投げるので下の catch に来る）。
@@ -304,5 +347,31 @@ export async function getMemberIdByLineId(
     }
     console.error("getMemberIdByLineId error:", err);
     return { ok: false, error: "API_ERROR" };
+  }
+}
+
+/**
+ * 覚えておいた顧客 ID で 1 人読み、LINE の ID が同じなら会員情報を返す。
+ * 違う・いない・読めないときは null（呼ぶ側はタグの検索へ進む）。
+ */
+export async function getMemberByCustomerId(
+  admin: Pick<AdminApiContext, "graphql">,
+  customerId: string,
+  lineUserId: string,
+  options: { fields?: readonly LineIdField[] } = {}
+): Promise<GetMemberIdResult | GetMemberIdError | null> {
+  const fields = options.fields && options.fields.length > 0 ? options.fields : readLineIdFields();
+  try {
+    const res = await admin.graphql(customerByIdQuery(fields), {
+      variables: { id: customerId, ...lineFieldSelections(fields).variables },
+    });
+    const json = (await res.json()) as { data?: { customer?: (CustomerNode & Record<string, unknown>) | null } };
+    const node = json.data?.customer;
+    if (!node) return null;
+    const stored = customerLineId(node, fields);
+    if (!stored || stored.toLowerCase() !== lineUserId.trim().toLowerCase()) return null;
+    return buildMemberResult(node);
+  } catch {
+    return null;
   }
 }

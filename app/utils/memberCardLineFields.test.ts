@@ -297,3 +297,47 @@ describe("全件スキャンは絞り込みが効く項目だけ（レビュー 
     assert.deepEqual(shop.searches.slice(1), ["metafields.socialplus.line:*"]);
   });
 });
+
+describe("会員証の画面はタグだけ・裏の仕事は小さいページで読む（2026-12-05 の 8 分の全件スキャンの件）", () => {
+  const noop = async () => {};
+  const SHOP = "lookup.myshopify.com";
+  const customers: Customer[] = [{ id: "gid://shopify/Customer/2", tags: [], fields: { "socialplus.line": LINE_B }, memberId: "M-2" }];
+
+  it("tagOnly: タグで見つからなければ全件を読まずに NEEDS_LOOKUP（タグも付けない）", async () => {
+    const shop = fakeAdmin(customers);
+    const result = await getMemberIdByLineId(shop.admin, LINE_B, { sleep: noop, shop: SHOP, tagOnly: true });
+    assert.deepEqual(result, { ok: false, error: "NEEDS_LOOKUP" });
+    assert.deepEqual(shop.searches, [`tag:"line:${LINE_B.toLowerCase()}"`]);
+    assert.equal(shop.tagged.length, 0);
+  });
+
+  it("tagOnly でもタグで見つかる人は前と同じく出る", async () => {
+    const shop = fakeAdmin([{ ...customers[0], tags: [`line:${LINE_B.toLowerCase()}`] }]);
+    const result = await getMemberIdByLineId(shop.admin, LINE_B, { sleep: noop, shop: SHOP, tagOnly: true });
+    assert.ok(result.ok && result.memberId === "M-2" && result.customerId === "gid://shopify/Customer/2");
+  });
+
+  it("全件スキャンは pageSize で読み、1 ページごとに onPage を呼ぶ。見つけた顧客 ID を返す", async () => {
+    const shop = fakeAdmin(customers);
+    const sizes: unknown[] = [];
+    const wrapped = {
+      graphql: (q: string, o?: { variables?: Record<string, unknown> }) => {
+        if (o?.variables && "first" in o.variables) sizes.push(o.variables.first);
+        return (shop.admin as unknown as { graphql: typeof wrapped.graphql }).graphql(q, o);
+      },
+    } as unknown as Parameters<typeof getMemberIdByLineId>[0];
+    let pages = 0;
+    const result = await getMemberIdByLineId(wrapped, LINE_B, {
+      sleep: noop,
+      shop: SHOP,
+      fields: parseLineIdFields("socialplus.line"),
+      pageSize: 50,
+      onPage: async () => {
+        pages += 1;
+      },
+    });
+    assert.ok(result.ok && result.customerId === "gid://shopify/Customer/2");
+    assert.equal(pages, 1);
+    assert.deepEqual(sizes, [50, 50], "タグの検索も全件も 50 人");
+  });
+});

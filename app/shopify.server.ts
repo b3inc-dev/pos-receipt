@@ -46,5 +46,13 @@ if (typeof queueMicrotask !== "undefined") {
     import("./services/ciaraVisitSync.server")
       .then((m) => m.ensureCiaraVisitSyncScheduler())
       .catch(() => {});
+    // 会員証の裏の探し直し（自社用だけ。再起動の前に積んだ分を続ける）
+    import("./utils/planFeatures.server")
+      .then(async (p) => {
+        if (!p.isInhouseMode()) return;
+        const m = await import("./services/memberCardLookupQueue.server");
+        await m.ensureMemberCardLookupWorker();
+      })
+      .catch(() => {});
   });
 }
