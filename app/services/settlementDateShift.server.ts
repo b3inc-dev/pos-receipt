@@ -3,7 +3,10 @@
  * 集計での動きは settlementDateShiftPure.server.ts（精算・売上サマリーは同じ集計を通る）。
  */
 import prisma from "../db.server";
-import { getDayRangeInUtc, getShopTimezoneForDaily } from "../utils/shopTimezone.server";
+import {
+  getDayRangeInUtc,
+  getShopTimezoneForDaily,
+} from "../utils/shopTimezone.server";
 import {
   isSettlementConfirmedFor,
   refreshDailySummaryForAdjustment,
@@ -13,7 +16,9 @@ import {
   isYmd,
   MAX_SHIFT_DAYS,
   orderHasActivityOnDay,
+  orderHasOtherLocationActivityOnDay,
 } from "./settlementDateShiftPure.server";
+import { locationGidMatches } from "./refundAggregationPure.server";
 
 type AdminClient = Parameters<typeof getShopTimezoneForDaily>[0];
 
@@ -24,8 +29,7 @@ const ORDER_BY_NAME_QUERY = `#graphql
         id
         name
         retailLocation { id }
-        transactions(first: 100) { createdAt }
-        refunds { createdAt }
+        transactions(first: 100) { createdAt kind status location { id } }
       }
     }
   }
@@ -35,8 +39,14 @@ type FoundOrder = {
   id: string;
   name: string;
   retailLocation?: { id: string } | null;
-  transactions?: { createdAt?: string | null }[] | null;
-  refunds?: { createdAt?: string | null }[] | null;
+  transactions?:
+    | {
+        createdAt?: string | null;
+        kind?: string | null;
+        status?: string | null;
+        location?: { id?: string | null } | null;
+      }[]
+    | null;
 };
 
 /** 「#1001 1002、#1003」のような入力を注文番号の一覧にする（# は付けてそろえる） */
@@ -49,14 +59,20 @@ export function parseOrderNames(input: string): string[] {
   return [...new Set(names)];
 }
 
-async function findOrderByName(admin: AdminClient, name: string): Promise<FoundOrder | null> {
+async function findOrderByName(
+  admin: AdminClient,
+  name: string,
+): Promise<FoundOrder | null> {
   const res = await admin.graphql(ORDER_BY_NAME_QUERY, {
-    variables: { query: `name:"${name.replace(/"/g, "")}"` },
+    variables: { query: `name:"${name.replace(/["\\]/g, "")}"` },
   });
   const json = (await res.json()) as {
     data?: { orders?: { nodes?: FoundOrder[] } };
     errors?: unknown;
   };
+  // 混雑・権限などで読めなかったときは「見つからない」にしない（呼び出し側が「読めませんでした」を出す）
+  if (json.errors && !json.data?.orders)
+    throw new Error("orders query returned errors");
   const nodes = json.data?.orders?.nodes ?? [];
   const norm = (s: string) => s.replace(/^#/, "").trim();
   return nodes.find((n) => norm(n.name) === norm(name)) ?? null;
@@ -74,17 +90,34 @@ export type RegisterResult =
 export async function registerSettlementDateShifts(
   admin: AdminClient,
   shopId: string,
-  input: { orderNames: string; fromDate: string; toDate: string; note: string; by: string },
+  input: {
+    orderNames: string;
+    fromDate: string;
+    toDate: string;
+    note: string;
+    by: string;
+  },
 ): Promise<RegisterResult> {
   const names = parseOrderNames(input.orderNames);
   const { fromDate, toDate } = input;
-  if (names.length === 0) return { ok: false, message: "注文番号を入れてください。" };
-  if (names.length > 10) return { ok: false, message: "1 回に登録できる注文は 10 件までです。" };
-  if (!isYmd(fromDate)) return { ok: false, message: "「取引があった日」を選んでください。" };
-  if (!isYmd(toDate)) return { ok: false, message: "「数える日」を選んでください。" };
-  if (fromDate === toDate) return { ok: false, message: "「取引があった日」と「数える日」は別の日にしてください。" };
+  if (names.length === 0)
+    return { ok: false, message: "注文番号を入れてください。" };
+  if (names.length > 10)
+    return { ok: false, message: "1 回に登録できる注文は 10 件までです。" };
+  if (!isYmd(fromDate))
+    return { ok: false, message: "「取引があった日」を選んでください。" };
+  if (!isYmd(toDate))
+    return { ok: false, message: "「数える日」を選んでください。" };
+  if (fromDate === toDate)
+    return {
+      ok: false,
+      message: "「取引があった日」と「数える日」は別の日にしてください。",
+    };
   if (daysBetweenYmd(fromDate, toDate) > MAX_SHIFT_DAYS) {
-    return { ok: false, message: `「取引があった日」と「数える日」は ${MAX_SHIFT_DAYS} 日以内にしてください。` };
+    return {
+      ok: false,
+      message: `「取引があった日」と「数える日」は ${MAX_SHIFT_DAYS} 日以内にしてください。`,
+    };
   }
 
   const timezone = await getShopTimezoneForDaily(admin, shopId);
@@ -102,45 +135,105 @@ export async function registerSettlementDateShifts(
     try {
       order = await findOrderByName(admin, name);
     } catch (err) {
-      console.warn(`[settlement-date-shift] order lookup failed shop=${shopId}: ${err instanceof Error ? err.message : String(err)}`);
-      return { ok: false, message: `${name} を Shopify から読めませんでした。少し待ってからもう一度登録してください。` };
+      console.warn(
+        `[settlement-date-shift] order lookup failed shop=${shopId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return {
+        ok: false,
+        message: `${name} を Shopify から読めませんでした。少し待ってからもう一度登録してください。`,
+      };
     }
-    if (!order) return { ok: false, message: `${name} の注文が見つかりません。注文番号を確かめてください。` };
+    if (!order)
+      return {
+        ok: false,
+        message: `${name} の注文が見つかりません。注文番号を確かめてください。`,
+      };
     if (!order.retailLocation?.id) {
-      return { ok: false, message: `${order.name} は POS の注文ではないため（ロケーションがありません）、登録できません。` };
+      return {
+        ok: false,
+        message: `${order.name} は POS の注文ではないため（ロケーションがありません）、登録できません。`,
+      };
     }
     if (!orderHasActivityOnDay(order, inFromDay)) {
-      return { ok: false, message: `${order.name} には ${fromDate} の決済・返金がありません。「取引があった日」を確かめてください。` };
+      return {
+        ok: false,
+        message: `${order.name} には ${fromDate} の決済・返金がありません。「取引があった日」を確かめてください。`,
+      };
     }
-    const dup = await prisma.settlementDateShift.findFirst({
-      where: { shopId, orderId: order.id, fromDate, status: "active" },
-      select: { toDate: true },
+    if (
+      orderHasOtherLocationActivityOnDay(order, inFromDay, (a, b) =>
+        locationGidMatches(a, b),
+      )
+    ) {
+      return {
+        ok: false,
+        message: `${order.name} には ${fromDate} に売ったロケーションとは別のロケーションでの決済・返金があるため、登録できません。同じロケーションでの打ち直しだけ登録できます。`,
+      };
+    }
+    // アプリの調整（返金方法変更・商品券釣銭登録など）は自分の数える日で数えるので、日を移すと 2 日で合わなくなる
+    const adjustments = await prisma.specialRefundEvent.count({
+      where: { shopId, sourceOrderId: order.id, status: "active" },
     });
-    if (dup) {
-      return { ok: false, message: `${order.name} の ${fromDate} の取引は、もう ${dup.toDate} に数える登録があります。` };
+    if (adjustments > 0) {
+      return {
+        ok: false,
+        message: `${order.name} には返金方法変更や商品券釣銭登録などの登録があるため、登録できません。調整履歴で確かめてください。`,
+      };
     }
     found.push(order);
   }
 
   const note = input.note.trim().slice(0, 200) || null;
-  await prisma.$transaction(
-    found.map((o) =>
-      prisma.settlementDateShift.create({
-        data: {
-          shopId,
-          orderId: o.id,
-          orderName: o.name,
-          locationId: o.retailLocation!.id,
-          fromDate,
-          toDate,
-          note,
-          createdBy: input.by,
-        },
-      }),
-    ),
-  );
+  // 重なりの確かめと登録を 1 つの取引で行う（二度押し・2 つの画面からの同時の登録で 2 行できないように）
+  let duplicate: string | null;
+  try {
+    duplicate = await prisma.$transaction(
+      async (tx) => {
+        for (const o of found) {
+          const dup = await tx.settlementDateShift.findFirst({
+            where: { shopId, orderId: o.id, fromDate, status: "active" },
+            select: { toDate: true },
+          });
+          if (dup)
+            return `${o.name} の ${fromDate} の取引は、もう ${dup.toDate} に数える登録があります。`;
+        }
+        for (const o of found) {
+          await tx.settlementDateShift.create({
+            data: {
+              shopId,
+              orderId: o.id,
+              orderName: o.name,
+              locationId: o.retailLocation!.id,
+              fromDate,
+              toDate,
+              note,
+              createdBy: input.by,
+            },
+          });
+        }
+        return null;
+      },
+      { isolationLevel: "Serializable" },
+    );
+  } catch (err) {
+    // 同時の登録とぶつかった（P2034）など。何も登録していない
+    console.warn(
+      `[settlement-date-shift] register failed shop=${shopId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return {
+      ok: false,
+      message:
+        "ほかの登録と重なったため、登録できませんでした。画面を再読み込みして、一覧を確かめてからもう一度登録してください。",
+    };
+  }
+  if (duplicate) return { ok: false, message: duplicate };
 
-  const confirmedDays = await refreshAndFindConfirmed(admin, shopId, found.map((o) => o.retailLocation!.id), [fromDate, toDate]);
+  const confirmedDays = await refreshAndFindConfirmed(
+    admin,
+    shopId,
+    found.map((o) => o.retailLocation!.id),
+    [fromDate, toDate],
+  );
   return {
     ok: true,
     message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引を ${toDate} に数えるよう登録しました。`,
@@ -154,14 +247,26 @@ export async function voidSettlementDateShift(
   id: string,
   by: string,
 ): Promise<RegisterResult> {
-  const row = await prisma.settlementDateShift.findFirst({ where: { id, shopId } });
-  if (!row) return { ok: false, message: "登録が見つかりません。画面を再読み込みしてください。" };
-  if (row.status !== "active") return { ok: false, message: "この登録はもう取り消してあります。" };
+  const row = await prisma.settlementDateShift.findFirst({
+    where: { id, shopId },
+  });
+  if (!row)
+    return {
+      ok: false,
+      message: "登録が見つかりません。画面を再読み込みしてください。",
+    };
+  if (row.status !== "active")
+    return { ok: false, message: "この登録はもう取り消してあります。" };
   await prisma.settlementDateShift.update({
     where: { id: row.id },
     data: { status: "voided", voidedAt: new Date(), voidedBy: by },
   });
-  const confirmedDays = await refreshAndFindConfirmed(admin, shopId, [row.locationId], [row.fromDate, row.toDate]);
+  const confirmedDays = await refreshAndFindConfirmed(
+    admin,
+    shopId,
+    [row.locationId],
+    [row.fromDate, row.toDate],
+  );
   return {
     ok: true,
     message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。`,
@@ -180,7 +285,8 @@ async function refreshAndFindConfirmed(
   for (const locationId of new Set(locationIds)) {
     for (const date of new Set(dates)) {
       await refreshDailySummaryForAdjustment(admin, shopId, locationId, date);
-      if (await isSettlementConfirmedFor(shopId, locationId, date)) out.push({ locationId, date });
+      if (await isSettlementConfirmedFor(shopId, locationId, date))
+        out.push({ locationId, date });
     }
   }
   return out;

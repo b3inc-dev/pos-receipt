@@ -762,9 +762,12 @@ function computeGasSettlementTxTimeBounds(
   orders: ShopifyOrder[],
   inDay: (iso?: string) => boolean,
   ianaTimezone: string,
+  /** この日の取引を別の日に数える注文（打ち直しの日付）。時刻に入れない */
+  skipOrderIds: ReadonlySet<string> = new Set(),
 ): { firstHm: string | null; lastHm: string | null } {
   const isoList: string[] = [];
   for (const o of orders) {
+    if (skipOrderIds.has(o.id)) continue;
     for (const tx of o.transactions) {
       const iso = tx.createdAt;
       if (iso && inDay(iso)) isoList.push(iso);
@@ -900,9 +903,11 @@ async function buildSettlementPreviewImpl(
   if (dateShiftPlan) {
     const have = new Set(ordersUnion.map((o) => o.id));
     const missing = dateShiftPlan.shiftedInOrderIds.filter((id) => !have.has(id));
-    if (missing.length > 0) {
+    const byIdQuery = ordersByIdQuery(missing);
+    // id が読めないときは読まない（空の検索は店の全部の注文になる）
+    if (byIdQuery) {
       await sleep(GRAPHQL_PAGE_DELAY_MS);
-      const shiftedRaw = await fetchAllOrders(admin, ordersByIdQuery(missing), "CREATED_AT");
+      const shiftedRaw = await fetchAllOrders(admin, byIdQuery, "CREATED_AT");
       ordersUnion = unionSettlementOrdersById(ordersUnion, shiftedRaw);
     }
   }
@@ -1011,6 +1016,7 @@ async function buildSettlementPreviewImpl(
     ordersUnion,
     inDay,
     timezone,
+    new Set(dateShiftPlan?.shiftedOutOrderIds ?? []),
   );
   const taxShopify = gas.taxTotalShopify;
 

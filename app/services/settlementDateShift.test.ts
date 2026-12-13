@@ -17,6 +17,7 @@ import {
   daysBetweenYmd,
   isYmd,
   orderHasActivityOnDay,
+  orderHasOtherLocationActivityOnDay,
   type SettlementDateShiftRow,
 } from "./settlementDateShiftPure.server";
 
@@ -45,10 +46,10 @@ type Tx = NonNullable<GasStyleOrder["transactions"]>[number];
 type Refund = NonNullable<GasStyleOrder["refunds"]>[number];
 
 function sale(id: string, gateway: string, amount: number, createdAt: string): Tx {
-  return { id, kind: "SALE", gateway, amountSet: money(amount), createdAt };
+  return { id, kind: "SALE", status: "SUCCESS", gateway, amountSet: money(amount), createdAt };
 }
 function refundTx(id: string, gateway: string, amount: number, createdAt: string): Tx {
-  return { id, kind: "REFUND", gateway, amountSet: money(amount), createdAt };
+  return { id, kind: "REFUND", status: "SUCCESS", gateway, amountSet: money(amount), createdAt };
 }
 function refund(createdAt: string, qty: number, txs: { id: string; gateway: string; amount: number }[]): Refund {
   return {
@@ -212,5 +213,25 @@ describe("打ち直しを元の日に数える", () => {
     assert.equal(orderHasActivityOnDay(redo, jstDay(DAY)), true);
     assert.equal(orderHasActivityOnDay(redo, jstDay(DAY_PREV)), false);
     assert.equal(orderHasActivityOnDay(original, jstDay(DAY)), true);
+  });
+
+  it("失敗した決済・オーソリだけの日は「取引がない」とみなす", () => {
+    const failed = order("9", 1000, [
+      { id: "f1", kind: "SALE", status: "FAILURE", gateway: "credit_card", amountSet: money(1000), createdAt: AT_DAY },
+      { id: "f2", kind: "AUTHORIZATION", status: "SUCCESS", gateway: "credit_card", amountSet: money(1000), createdAt: AT_DAY },
+    ]);
+    assert.equal(orderHasActivityOnDay(failed, jstDay(DAY)), false);
+  });
+
+  it("その日にほかのロケーションでした返金がある注文を見分ける", () => {
+    const same = (a: string, b: string) => a === b;
+    const atB = order("8", 1000, [
+      sale("b1", "cash", 1000, AT_PREV),
+      { ...refundTx("b2", "cash", 1000, AT_DAY), location: { id: STORE_B } },
+    ]);
+    assert.equal(orderHasOtherLocationActivityOnDay(atB, jstDay(DAY), same), true);
+    assert.equal(orderHasOtherLocationActivityOnDay(atB, jstDay(DAY_PREV), same), false);
+    const atA = order("7", 1000, [{ ...refundTx("a2", "cash", 1000, AT_DAY), location: { id: STORE_A } }]);
+    assert.equal(orderHasOtherLocationActivityOnDay(atA, jstDay(DAY), same), false);
   });
 });

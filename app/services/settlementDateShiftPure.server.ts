@@ -95,16 +95,44 @@ export function buildSettlementDateShiftPlan(input: {
   };
 }
 
-/** 注文の決済・返金のうち、その日のものがあるか（登録のときの確かめ） */
+type ActivityTx = {
+  createdAt?: string | null;
+  kind?: string | null;
+  status?: string | null;
+  location?: { id?: string | null } | null;
+};
+
+/** 集計に入る決済・返金（成功した SALE / CAPTURE / REFUND） */
+function isCountedTx(t: ActivityTx): boolean {
+  const kind = String(t.kind ?? "").toUpperCase();
+  const status = String(t.status ?? "").toUpperCase();
+  return (kind === "SALE" || kind === "CAPTURE" || kind === "REFUND") && status === "SUCCESS";
+}
+
+/** 注文の決済・返金のうち、その日の（集計に入る）ものがあるか（登録のときの確かめ） */
 export function orderHasActivityOnDay(
-  order: {
-    transactions?: readonly { createdAt?: string | null }[] | null;
-    refunds?: readonly { createdAt?: string | null }[] | null;
-  },
+  order: { transactions?: readonly ActivityTx[] | null },
   inDay: DayPredicate,
 ): boolean {
-  return (
-    (order.transactions ?? []).some((t) => inDay(t.createdAt ?? undefined)) ||
-    (order.refunds ?? []).some((r) => inDay(r.createdAt ?? undefined))
+  return (order.transactions ?? []).some((t) => isCountedTx(t) && inDay(t.createdAt ?? undefined));
+}
+
+/**
+ * その日の決済・返金に、注文を売ったロケーションとは別のロケーションのものがあるか。
+ * あると、取引があった日からは外れるのに数える日の精算（販売ロケーション）では数えられず、どこにも入らないことがある。
+ */
+export function orderHasOtherLocationActivityOnDay(
+  order: { transactions?: readonly ActivityTx[] | null; retailLocation?: { id?: string | null } | null },
+  inDay: DayPredicate,
+  sameLocation: (a: string, b: string) => boolean,
+): boolean {
+  const retail = order.retailLocation?.id;
+  if (!retail) return true;
+  return (order.transactions ?? []).some(
+    (t) =>
+      isCountedTx(t) &&
+      inDay(t.createdAt ?? undefined) &&
+      !!t.location?.id &&
+      !sameLocation(String(t.location.id), retail),
   );
 }
