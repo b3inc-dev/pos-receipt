@@ -17,10 +17,15 @@ import { TabGroupBar, SETTLEMENT_TABS } from "../components/TabGroupBar";
 import { ConfirmAction, StatusBanner, SuccessToast } from "../components/admin-ui";
 import { DateFilter } from "../components/DateFilter";
 import {
+  backfillDateShiftMetafields,
+  countDateShiftOrdersNotWritten,
+  isDateShiftMetafieldEnabled,
   registerSettlementDateShifts,
+  setDateShiftMetafieldEnabled,
   voidSettlementDateShift,
   type RegisterResult,
 } from "../services/settlementDateShift.server";
+import { isInhouseMode } from "../utils/planFeatures.server";
 
 const LIST_SIZE = 50;
 
@@ -47,9 +52,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
     orderBy: { createdAt: "desc" },
     take: LIST_SIZE,
   });
+  // 注文への記録（ciara-system が同じ日に数えるため）は自社用のアプリだけ出す
+  const inhouse = isInhouseMode();
+  const metafield = inhouse
+    ? {
+        on: await isDateShiftMetafieldEnabled(shop.id),
+        notWritten: await countDateShiftOrdersNotWritten(shop.id),
+      }
+    : null;
   return {
     today,
     yesterday: addCalendarDaysToIsoDate(today, -1),
+    metafield,
     items: rows.map((r) => ({
       id: r.id,
       orderName: r.orderName ?? "—",
@@ -60,6 +74,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       createdBy: r.createdBy,
       status: r.status,
       createdAt: r.createdAt.toISOString(),
+      written: r.metafieldSyncedAt != null && !r.metafieldSyncError,
+      writeError: r.metafieldSyncError,
     })),
   };
 }
@@ -81,6 +97,17 @@ export async function action({ request }: ActionFunctionArgs) {
       note: String(form.get("note") ?? ""),
       by,
     });
+  } else if ((intent === "metafield_on" || intent === "metafield_off" || intent === "backfill") && !isInhouseMode()) {
+    result = { ok: false, message: "この操作は使えません。" };
+  } else if (intent === "metafield_on" || intent === "metafield_off") {
+    await setDateShiftMetafieldEnabled(shop.id, intent === "metafield_on");
+    result = {
+      ok: true,
+      message: intent === "metafield_on" ? "注文への記録をオンにしました。" : "注文への記録をオフにしました。",
+      confirmedDays: [],
+    };
+  } else if (intent === "backfill") {
+    result = await backfillDateShiftMetafields(admin, shop.id);
   } else if (intent === "void") {
     result = await voidSettlementDateShift(admin, shop.id, String(form.get("id") ?? ""), by);
   } else {
@@ -107,7 +134,7 @@ function formatJst(iso: string) {
 }
 
 export default function SettlementDateShiftsPage() {
-  const { today, yesterday, items } = useLoaderData<typeof loader>();
+  const { today, yesterday, items, metafield } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>() as ActionData;
   const navigation = useNavigation();
   const navigate = useNavigate();
@@ -123,7 +150,12 @@ export default function SettlementDateShiftsPage() {
   if (actionData && !actionData.ok) {
     banner = {
       tone: "critical",
-      heading: actionData.intent === "void" ? "取り消せませんでした" : "登録できませんでした",
+      heading:
+        actionData.intent === "void"
+          ? "取り消せませんでした"
+          : actionData.intent === "register"
+            ? "登録できませんでした"
+            : "注文に書けませんでした",
       body: actionData.message,
     };
   } else if (actionData?.ok && (actionData.confirmedLabels?.length ?? 0) > 0) {
@@ -197,6 +229,60 @@ export default function SettlementDateShiftsPage() {
             </Card>
           </Layout.Section>
 
+          {metafield ? (
+            <Layout.Section>
+              <Card>
+                <BlockStack gap="300">
+                  <InlineStack gap="200" blockAlign="center">
+                    <Text as="h2" variant="headingSm">
+                      注文への記録
+                    </Text>
+                    {metafield.on ? <Badge tone="success">オン</Badge> : <Badge>オフ</Badge>}
+                  </InlineStack>
+                  <Text as="p" tone="subdued">
+                    オンにすると、登録と取り消しを注文にも書き、ciara-system でも同じ日に数えられるようにします。この画面と精算の数は、オフでも変わりません。
+                  </Text>
+                  {metafield.on && metafield.notWritten > 0 ? (
+                    <Text as="p">まだ注文に書いていない注文が {metafield.notWritten} 件あります。</Text>
+                  ) : null}
+                  <InlineStack gap="200">
+                    {metafield.on ? (
+                      <>
+                        {metafield.notWritten > 0 ? (
+                          <ConfirmAction
+                            trigger="secondary"
+                            label="まだ書いていない注文を書く"
+                            heading="まだ書いていない注文を書きますか"
+                            message={`登録のある注文 ${metafield.notWritten} 件に、登録を書きます（1 回に 20 件まで）。精算の数は変わりません。`}
+                            confirmLabel="書く"
+                            fields={{ intent: "backfill" }}
+                          />
+                        ) : null}
+                        <ConfirmAction
+                          trigger="secondary"
+                          label="オフにする"
+                          heading="注文への記録をオフにしますか"
+                          message="これからの登録と取り消しを注文に書かなくなります。もう書いた分はそのまま残ります。"
+                          confirmLabel="オフにする"
+                          fields={{ intent: "metafield_off" }}
+                        />
+                      </>
+                    ) : (
+                      <ConfirmAction
+                        trigger="secondary"
+                        label="オンにする"
+                        heading="注文への記録をオンにしますか"
+                        message="これからの登録と取り消しを注文にも書きます。前からの登録は、オンにしたあと「まだ書いていない注文を書く」で書きます。"
+                        confirmLabel="オンにする"
+                        fields={{ intent: "metafield_on" }}
+                      />
+                    )}
+                  </InlineStack>
+                </BlockStack>
+              </Card>
+            </Layout.Section>
+          ) : null}
+
           <Layout.Section>
             <Card padding="0">
               {items.length === 0 ? (
@@ -238,7 +324,19 @@ export default function SettlementDateShiftsPage() {
                             </Text>
                           </td>
                           <td data-label="状態" className="History-keep">
-                            {item.status === "active" ? <Badge tone="success">有効</Badge> : <Badge>取り消し済み</Badge>}
+                            <BlockStack gap="100">
+                              {item.status === "active" ? <Badge tone="success">有効</Badge> : <Badge>取り消し済み</Badge>}
+                              {metafield?.on && item.writeError ? (
+                                <Text as="span" variant="bodySm" tone="critical">
+                                  注文に書けませんでした
+                                </Text>
+                              ) : null}
+                              {metafield?.on && !item.written && !item.writeError ? (
+                                <Text as="span" variant="bodySm" tone="subdued">
+                                  注文にまだ書いていません
+                                </Text>
+                              ) : null}
+                            </BlockStack>
                           </td>
                           <td data-label="登録日時" className="History-keep">
                             <Text as="span" variant="bodySm" tone="subdued">

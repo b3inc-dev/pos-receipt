@@ -23,7 +23,7 @@ import {
   adminGraphqlWithRetry,
   type AdminGraphqlClient,
 } from "../lib/shopifyGraphqlThrottle.server";
-import { isOrderAdjustmentsMetafieldEnabled } from "./orderAdjustments.server";
+import { getAppSetting, setAppSetting } from "../utils/appSettings.server";
 import {
   buildDateShiftMetafieldDoc,
   DATE_SHIFT_METAFIELD_KEY,
@@ -274,7 +274,13 @@ export async function voidSettlementDateShift(
     return { ok: false, message: "この登録はもう取り消してあります。" };
   await prisma.settlementDateShift.update({
     where: { id: row.id },
-    data: { status: "voided", voidedAt: new Date(), voidedBy: by },
+    // 取り消しのあと注文に書き直すまでは「まだ書いていない」にする
+    data: {
+      status: "voided",
+      voidedAt: new Date(),
+      voidedBy: by,
+      metafieldSyncedAt: null,
+    },
   });
   const written = await syncSettlementDateShiftMetafield(
     admin,
@@ -313,8 +319,9 @@ export async function syncSettlementDateShiftMetafield(
   shopId: string,
   orderId: string,
 ): Promise<boolean | null> {
+  const orderWhere = { shopId, orderId };
   try {
-    if (!(await isOrderAdjustmentsMetafieldEnabled(shopId))) return null;
+    if (!(await isDateShiftMetafieldEnabled(shopId))) return null;
     const rows = await prisma.settlementDateShift.findMany({
       where: { shopId, orderId },
       select: {
@@ -354,19 +361,126 @@ export async function syncSettlementDateShiftMetafield(
       ...(json.data?.metafieldsSet?.userErrors ?? []).map((e) => e.message),
     ];
     if (errs.length > 0) throw new Error(errs.join("; "));
+    await prisma.settlementDateShift.updateMany({
+      where: orderWhere,
+      data: { metafieldSyncedAt: new Date(), metafieldSyncError: null },
+    });
     return true;
   } catch (err) {
-    console.warn(
-      `[settlement-date-shift] metafield write failed shop=${shopId} order=${orderId}: ${err instanceof Error ? err.message : String(err)}`,
+    const message = (err instanceof Error ? err.message : String(err)).slice(
+      0,
+      500,
     );
+    console.warn(
+      `[settlement-date-shift] metafield write failed shop=${shopId} order=${orderId}: ${message}`,
+    );
+    try {
+      await prisma.settlementDateShift.updateMany({
+        where: orderWhere,
+        data: { metafieldSyncedAt: null, metafieldSyncError: message },
+      });
+    } catch {
+      // 記録に失敗しても登録は取り消さない
+    }
     return false;
   }
+}
+
+// ── 注文への記録のスイッチ（打ち直しの日付だけの専用。初めはオフ） ─────────────────
+export const DATE_SHIFT_SETTINGS_KEY = "settlement_date_shift_settings_v1";
+
+export async function isDateShiftMetafieldEnabled(
+  shopId: string,
+): Promise<boolean> {
+  const raw = await getAppSetting<{ writeOrderMetafield?: boolean }>(
+    shopId,
+    DATE_SHIFT_SETTINGS_KEY,
+  );
+  return raw?.writeOrderMetafield === true;
+}
+
+export async function setDateShiftMetafieldEnabled(
+  shopId: string,
+  on: boolean,
+): Promise<void> {
+  await setAppSetting(shopId, DATE_SHIFT_SETTINGS_KEY, {
+    writeOrderMetafield: on,
+  });
+}
+
+/** まだ注文に書いていない（書けなかった・取り消しのあと書き直していない）登録がある注文の数 */
+export async function countDateShiftOrdersNotWritten(
+  shopId: string,
+): Promise<number> {
+  const rows = await prisma.settlementDateShift.findMany({
+    where: {
+      shopId,
+      OR: [{ metafieldSyncedAt: null }, { metafieldSyncError: { not: null } }],
+    },
+    select: { orderId: true },
+    distinct: ["orderId"],
+  });
+  return rows.length;
+}
+
+/** 1 回に書く注文の数（Shopify の混雑を避ける） */
+const BACKFILL_BATCH = 20;
+
+/**
+ * まだ注文に書いていない登録を書く（スイッチをオンにする前の登録・書けなかった登録）。1 回に 20 件まで。
+ */
+export async function backfillDateShiftMetafields(
+  admin: AdminClient,
+  shopId: string,
+): Promise<RegisterResult> {
+  if (!(await isDateShiftMetafieldEnabled(shopId))) {
+    return {
+      ok: false,
+      message: "注文への記録がオフです。先に「オンにする」を押してください。",
+    };
+  }
+  const rows = await prisma.settlementDateShift.findMany({
+    where: {
+      shopId,
+      OR: [{ metafieldSyncedAt: null }, { metafieldSyncError: { not: null } }],
+    },
+    select: { orderId: true, orderName: true },
+    distinct: ["orderId"],
+    orderBy: { orderId: "asc" },
+    take: BACKFILL_BATCH,
+  });
+  if (rows.length === 0)
+    return {
+      ok: true,
+      message: "まだ書いていない注文はありません。",
+      confirmedDays: [],
+    };
+  const failed: string[] = [];
+  for (const r of rows) {
+    if (
+      (await syncSettlementDateShiftMetafield(admin, shopId, r.orderId)) !==
+      true
+    )
+      failed.push(r.orderName ?? "注文");
+  }
+  const left = await countDateShiftOrdersNotWritten(shopId);
+  const done = rows.length - failed.length;
+  return {
+    ok: true,
+    message:
+      `${done} 件の注文に書きました。` +
+      (failed.length > 0
+        ? ` ${failed.join("・")} は書けませんでした（もう一度押すと書き直します）。`
+        : "") +
+      (left > 0 ? ` 残り ${left} 件です。もう一度押してください。` : ""),
+    confirmedDays: [],
+  };
 }
 
 /** 注文の記録に書けなかった注文があれば、成功の文に足す一文 */
 function metafieldWarning(failedNames: string[]): string {
   return failedNames.length > 0
-    ? ` ただし ${failedNames.join("・")} は注文の記録に書けませんでした（この画面と精算の数は直っています）。取り消してから登録し直してください。`
+    ? ` ただし ${failedNames.join("・")} は注文の記録に書けませんでした（この画面と精算の数は直っています）。この画面の「まだ書いていない注文を書く」で書き直せます。`
     : "";
 }
 
