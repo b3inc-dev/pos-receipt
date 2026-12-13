@@ -253,6 +253,8 @@ describe("打ち直しを元の日に数える", () => {
     ]);
     assert.equal(doc.entries[0].voidedAt, "2026-12-13T03:30:00.000Z");
     assert.equal(doc.entries[1].voidedAt, null);
+  });
+
   describe("その日の返金が販売ロケーションの精算で数えられるか（登録の確かめ）", () => {
     function refundedOrder(location: string | null) {
       const tx = { ...refundTx("q2", "cash", 1000, AT_DAY), location: location ? { id: location } : null };

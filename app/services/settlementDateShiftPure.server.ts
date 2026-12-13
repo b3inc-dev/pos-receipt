@@ -201,6 +201,8 @@ export function buildDateShiftMetafieldDoc(
         voidedAt: r.voidedAt ? r.voidedAt.toISOString() : null,
       })),
   };
+}
+
 /**
  * その日の返金のうち、販売ロケーションの精算では数えられない額（円）。0 なら全部数えられる。
  * 精算と同じ集計（aggregateGasStyleForOrders・返金の計上ロケーションの設定）で、販売ロケーションの精算に
