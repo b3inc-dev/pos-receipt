@@ -440,6 +440,19 @@ const SETTLEMENT_ORDERS_QUERY = `#graphql
   }
 `;
 
+/**
+ * 注文 GID の一覧から、精算の集計と同じ形で注文を読む（打ち直しの日付の登録の確かめに使う）。
+ * id が 1 つも読めなければ空（空の検索は店の全部の注文になるので読まない）。
+ */
+export async function fetchSettlementOrdersByIds(
+  admin: AdminClient,
+  orderGids: readonly string[],
+): Promise<ShopifyOrder[]> {
+  const q = ordersByIdQuery(orderGids);
+  if (!q) return [];
+  return fetchAllOrders(admin, q, "CREATED_AT");
+}
+
 /** 注文 GID の一覧から orders(query:) の id 指定を作る */
 function ordersByIdQuery(orderGids: readonly string[]): string {
   return orderGids
