@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   classifyGiftCardsPage,
+  describeShopifyErrorKind,
   fetchLegacyGiftCardIssuanceForDay,
 } from "./settlementLegacyGiftCards.server";
 import {
@@ -200,5 +201,48 @@ describe("案内の文と設定画面の表示名", () => {
   it("Throttled の使い切りは案内に変えずそのまま上げる（混雑しています を出すため）", () => {
     const src = readFileSync(new URL("./settlementLegacyGiftCards.server.ts", import.meta.url), "utf8");
     assert.ok(src.includes("if (err instanceof ThrottledExhaustedError || isThrottledError(err)) throw err;"));
+  });
+});
+
+describe("例外のログに出す Shopify の返事の種類", () => {
+  it("HTTP の番号を出す（IP 許可リストで断られた 403 など）", () => {
+    class HttpResponseError extends Error {
+      response = { code: 403, statusText: "Forbidden", body: { errors: "secret body" } };
+    }
+    const s = describeShopifyErrorKind(new HttpResponseError("Received an error response (403 Forbidden) from Shopify"));
+    assert.equal(s, "name=HttpResponseError http=403");
+  });
+
+  it("GraphQL のエラーの code を出し、エラーの文は出さない", () => {
+    const err = Object.assign(new Error("Internal error. Looks like something went wrong on our end. Request ID: x"), {
+      body: { errors: [{ message: "Internal error", extensions: { code: "INTERNAL_SERVER_ERROR" } }] },
+    });
+    const s = describeShopifyErrorKind(err);
+    assert.equal(s, "name=Error graphql=INTERNAL_SERVER_ERROR");
+    assert.ok(!s.includes("Request ID"));
+  });
+
+  it("新しいクライアントの形（response.errors.graphQLErrors と networkStatusCode）も読む", () => {
+    const err = Object.assign(new Error("GraphQL Client: An error occurred while fetching from the API."), {
+      response: {
+        errors: {
+          networkStatusCode: 200,
+          graphQLErrors: [{ message: "Access denied", extensions: { code: "ACCESS_DENIED" } }],
+        },
+      },
+    });
+    assert.equal(describeShopifyErrorKind(err), "name=Error graphql=ACCESS_DENIED");
+  });
+
+  it("通信の失敗など、番号も code も無いときは名前だけ", () => {
+    assert.equal(describeShopifyErrorKind(new TypeError("fetch failed")), "name=TypeError");
+    assert.equal(describeShopifyErrorKind("x"), "name=string");
+  });
+
+  it("Shopify の決まった形（大文字・数字・_）でない code は OTHER にして、中身を出さない", () => {
+    const err = Object.assign(new Error("e"), {
+      body: { errors: [{ extensions: { code: "BAD<script>taro@example.com" } }] },
+    });
+    assert.equal(describeShopifyErrorKind(err), "name=Error graphql=OTHER");
   });
 });
