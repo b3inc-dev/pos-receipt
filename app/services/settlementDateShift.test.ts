@@ -19,6 +19,7 @@ import {
   orderHasActivityOnDay,
   orderHasOtherLocationActivityOnDay,
   buildDateShiftMetafieldDoc,
+  refundsLostAtRetailLocation,
   type SettlementDateShiftRow,
 } from "./settlementDateShiftPure.server";
 
@@ -252,5 +253,70 @@ describe("打ち直しを元の日に数える", () => {
     ]);
     assert.equal(doc.entries[0].voidedAt, "2026-12-13T03:30:00.000Z");
     assert.equal(doc.entries[1].voidedAt, null);
+  describe("その日の返金が販売ロケーションの精算で数えられるか（登録の確かめ）", () => {
+    function refundedOrder(location: string | null) {
+      const tx = { ...refundTx("q2", "cash", 1000, AT_DAY), location: location ? { id: location } : null };
+      return order(
+        "20",
+        1000,
+        [sale("q1", "cash", 1000, AT_PREV), tx],
+        [
+          {
+            createdAt: AT_DAY,
+            refundLineItems: [{ quantity: 1 }],
+            transactions: [
+              { id: "q2", kind: "REFUND", gateway: "cash", amountSet: money(1000), location: location ? { id: location } : null },
+            ],
+          },
+        ],
+      );
+    }
+    const ctx = (over: Record<string, unknown>) => ({
+      mode: "order_transaction" as const,
+      nonPosRefundFallbackMode: "order_retail_location" as const,
+      nonPosRefundTargetLocationGid: null,
+      ...over,
+    });
+
+    it("同じ店の POS でした返金（キャンセル）は数えられる", () => {
+      assert.equal(refundsLostAtRetailLocation(refundedOrder(STORE_A), jstDay(DAY), ctx({}) as never, STORE_A), 0);
+      assert.equal(
+        refundsLostAtRetailLocation(
+          refundedOrder(STORE_A),
+          jstDay(DAY),
+          ctx({ mode: "refund_transaction_pos_location" }) as never,
+          STORE_A,
+        ),
+        0,
+      );
+    });
+
+    it("返金した店で数える設定で、別の店でした返金は数えられない", () => {
+      assert.equal(
+        refundsLostAtRetailLocation(
+          refundedOrder(STORE_B),
+          jstDay(DAY),
+          ctx({ mode: "refund_transaction_pos_location" }) as never,
+          STORE_A,
+        ),
+        1000,
+      );
+    });
+
+    it("店の付かない返金を数えない設定では、数えられない", () => {
+      assert.equal(
+        refundsLostAtRetailLocation(
+          refundedOrder(null),
+          jstDay(DAY),
+          ctx({ mode: "refund_transaction_pos_location", nonPosRefundFallbackMode: "exclude" }) as never,
+          STORE_A,
+        ),
+        1000,
+      );
+    });
+
+    it("その日に返金が無ければ 0", () => {
+      assert.equal(refundsLostAtRetailLocation(redo, jstDay(DAY), ctx({}) as never, STORE_A), 0);
+    });
   });
 });

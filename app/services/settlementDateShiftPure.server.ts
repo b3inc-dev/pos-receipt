@@ -1,3 +1,9 @@
+import {
+  aggregateGasStyleForOrders,
+  type GasStyleOrder,
+} from "./settlementAggregatePure.server";
+import type { RefundAggregationContext } from "./refundAggregationPure.server";
+
 /**
  * 打ち直しを元の日に数える（管理画面「打ち直しの日付」で登録した SettlementDateShift）。
  *
@@ -106,7 +112,10 @@ type ActivityTx = {
 function isCountedTx(t: ActivityTx): boolean {
   const kind = String(t.kind ?? "").toUpperCase();
   const status = String(t.status ?? "").toUpperCase();
-  return (kind === "SALE" || kind === "CAPTURE" || kind === "REFUND") && status === "SUCCESS";
+  return (
+    (kind === "SALE" || kind === "CAPTURE" || kind === "REFUND") &&
+    status === "SUCCESS"
+  );
 }
 
 /** 注文の決済・返金のうち、その日の（集計に入る）ものがあるか（登録のときの確かめ） */
@@ -114,7 +123,9 @@ export function orderHasActivityOnDay(
   order: { transactions?: readonly ActivityTx[] | null },
   inDay: DayPredicate,
 ): boolean {
-  return (order.transactions ?? []).some((t) => isCountedTx(t) && inDay(t.createdAt ?? undefined));
+  return (order.transactions ?? []).some(
+    (t) => isCountedTx(t) && inDay(t.createdAt ?? undefined),
+  );
 }
 
 /**
@@ -122,7 +133,10 @@ export function orderHasActivityOnDay(
  * あると、取引があった日からは外れるのに数える日の精算（販売ロケーション）では数えられず、どこにも入らないことがある。
  */
 export function orderHasOtherLocationActivityOnDay(
-  order: { transactions?: readonly ActivityTx[] | null; retailLocation?: { id?: string | null } | null },
+  order: {
+    transactions?: readonly ActivityTx[] | null;
+    retailLocation?: { id?: string | null } | null;
+  },
   inDay: DayPredicate,
   sameLocation: (a: string, b: string) => boolean,
 ): boolean {
@@ -187,4 +201,34 @@ export function buildDateShiftMetafieldDoc(
         voidedAt: r.voidedAt ? r.voidedAt.toISOString() : null,
       })),
   };
+/**
+ * その日の返金のうち、販売ロケーションの精算では数えられない額（円）。0 なら全部数えられる。
+ * 精算と同じ集計（aggregateGasStyleForOrders・返金の計上ロケーションの設定）で、販売ロケーションの精算に
+ * 載る返金と、その日に実際にあった返金（成功した REFUND の取引）を比べる。
+ */
+export function refundsLostAtRetailLocation(
+  order: GasStyleOrder,
+  inDay: DayPredicate,
+  attributionCtx: RefundAggregationContext,
+  retailLocationId: string,
+): number {
+  const actual = (order.transactions ?? [])
+    .filter(
+      (t) =>
+        String(t.kind ?? "").toUpperCase() === "REFUND" &&
+        String((t as { status?: string | null }).status ?? "").toUpperCase() ===
+          "SUCCESS" &&
+        inDay(t.createdAt ?? undefined),
+    )
+    .reduce(
+      (acc, t) => acc + Math.abs(Number(t.amountSet?.shopMoney?.amount ?? 0)),
+      0,
+    );
+  if (actual <= 0) return 0;
+  const counted = aggregateGasStyleForOrders([order], inDay, {
+    attributionCtx,
+    settlementLocationId: retailLocationId,
+    locIdRaw: retailLocationId.replace(/^.*\//, ""),
+  }).refundsGross;
+  return Math.max(0, Math.round(actual - counted));
 }

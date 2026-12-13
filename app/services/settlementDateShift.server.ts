@@ -29,6 +29,9 @@ import {
   DATE_SHIFT_METAFIELD_KEY,
   DATE_SHIFT_METAFIELD_NAMESPACE,
 } from "./settlementDateShiftPure.server";
+import { loadRefundAggregationContext } from "./refundAggregation.server";
+import { fetchSettlementOrdersByIds } from "./settlementEngine.server";
+import { refundsLostAtRetailLocation } from "./settlementDateShiftPure.server";
 
 type AdminClient = Parameters<typeof getShopTimezoneForDaily>[0];
 
@@ -138,6 +141,8 @@ export async function registerSettlementDateShifts(
     return t >= fromRange.startUtc.getTime() && t <= fromRange.endUtc.getTime();
   };
 
+  const attributionCtx = await loadRefundAggregationContext(shopId);
+
   // 全部の注文を確かめてから、まとめて登録する（1 件でもだめなら何も登録しない）
   const found: FoundOrder[] = [];
   for (const name of names) {
@@ -180,9 +185,49 @@ export async function registerSettlementDateShifts(
         message: `${order.name} には ${fromDate} に売ったロケーションとは別のロケーションでの決済・返金があるため、登録できません。同じロケーションでの打ち直しだけ登録できます。`,
       };
     }
-    // アプリの調整（返金方法変更・商品券釣銭登録など）は自分の数える日で数えるので、日を移すと 2 日で合わなくなる
+    // その日の返金が、数える日に販売ロケーションの精算で数えられるか（精算と同じ集計で確かめる）。
+    // 店の付かない返金を別の店に載せる設定・注文の計上先が別の店のときなどは、取引があった日から外れるのに
+    // 数える日のどこにも入らなくなるので断る
+    let fullOrder;
+    try {
+      [fullOrder] = await fetchSettlementOrdersByIds(admin, [order.id]);
+    } catch (err) {
+      console.warn(
+        `[settlement-date-shift] order read failed shop=${shopId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return {
+        ok: false,
+        message: `${order.name} を Shopify から読めませんでした。少し待ってからもう一度登録してください。`,
+      };
+    }
+    if (!fullOrder) {
+      return {
+        ok: false,
+        message: `${order.name} を Shopify から読めませんでした。少し待ってからもう一度登録してください。`,
+      };
+    }
+    if (
+      refundsLostAtRetailLocation(
+        fullOrder,
+        inFromDay,
+        attributionCtx,
+        order.retailLocation.id,
+      ) > 0
+    ) {
+      return {
+        ok: false,
+        message: `${order.name} の ${fromDate} の返金は、精算の設定で売ったロケーションとは別の所に数えるため、登録できません。`,
+      };
+    }
+    // アプリの調整（返金方法変更・商品券釣銭登録など）は自分の数える日で数えるので、日を移すと 2 日で合わなくなる。
+    // 注文の番号は数字だけの行と GID の行があるので両方で探す
+    const digits = order.id.replace(/\D/g, "");
     const adjustments = await prisma.specialRefundEvent.count({
-      where: { shopId, sourceOrderId: order.id, status: "active" },
+      where: {
+        shopId,
+        sourceOrderId: { in: [order.id, digits] },
+        status: "active",
+      },
     });
     if (adjustments > 0) {
       return {
