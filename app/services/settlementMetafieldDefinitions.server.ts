@@ -169,6 +169,14 @@ export const POS_ORDER_BUSINESS_METAFIELD_SPECS: SettlementMetafieldDefSpec[] = 
     type: "single_line_text_field",
   },
   {
+    name: "POS 打ち直しの日付",
+    namespace: "pos",
+    key: "settlement_date_shifts",
+    description:
+      "この注文の、ある日の決済・返金を別の日の精算に数える登録（JSON）。アプリの管理画面「打ち直しの日付」から書く。仕様は docs/SETTLEMENT_DATE_SHIFT_METAFIELD.md",
+    type: "json",
+  },
+  {
     name: "POS 特殊返金イベント",
     namespace: "pos",
     key: "special_refund_events",

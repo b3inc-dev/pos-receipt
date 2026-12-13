@@ -136,3 +136,55 @@ export function orderHasOtherLocationActivityOnDay(
       !sameLocation(String(t.location.id), retail),
   );
 }
+
+// ── 注文メタフィールド pos.settlement_date_shifts（ほかのシステムが同じ日に数えるため） ──────────
+// 仕様は docs/SETTLEMENT_DATE_SHIFT_METAFIELD.md
+
+export const DATE_SHIFT_METAFIELD_NAMESPACE = "pos";
+export const DATE_SHIFT_METAFIELD_KEY = "settlement_date_shifts";
+
+export type DateShiftMetafieldEntry = {
+  id: string;
+  fromDate: string;
+  toDate: string;
+  locationId: string;
+  status: "active" | "voided";
+  createdAt: string;
+  voidedAt: string | null;
+};
+
+export type DateShiftMetafieldDoc = {
+  version: 1;
+  updatedAt: string;
+  entries: DateShiftMetafieldEntry[];
+};
+
+/** その注文の登録（有効・取り消し済みの全部、登録した順）から値を作る */
+export function buildDateShiftMetafieldDoc(
+  rows: readonly {
+    id: string;
+    fromDate: string;
+    toDate: string;
+    locationId: string;
+    status: string;
+    createdAt: Date;
+    voidedAt: Date | null;
+  }[],
+  now: Date = new Date(),
+): DateShiftMetafieldDoc {
+  return {
+    version: 1,
+    updatedAt: now.toISOString(),
+    entries: [...rows]
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map((r) => ({
+        id: r.id,
+        fromDate: r.fromDate,
+        toDate: r.toDate,
+        locationId: r.locationId,
+        status: r.status === "active" ? "active" : "voided",
+        createdAt: r.createdAt.toISOString(),
+        voidedAt: r.voidedAt ? r.voidedAt.toISOString() : null,
+      })),
+  };
+}

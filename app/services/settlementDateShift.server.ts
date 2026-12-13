@@ -19,6 +19,16 @@ import {
   orderHasOtherLocationActivityOnDay,
 } from "./settlementDateShiftPure.server";
 import { locationGidMatches } from "./refundAggregationPure.server";
+import {
+  adminGraphqlWithRetry,
+  type AdminGraphqlClient,
+} from "../lib/shopifyGraphqlThrottle.server";
+import { isOrderAdjustmentsMetafieldEnabled } from "./orderAdjustments.server";
+import {
+  buildDateShiftMetafieldDoc,
+  DATE_SHIFT_METAFIELD_KEY,
+  DATE_SHIFT_METAFIELD_NAMESPACE,
+} from "./settlementDateShiftPure.server";
 
 type AdminClient = Parameters<typeof getShopTimezoneForDaily>[0];
 
@@ -228,6 +238,11 @@ export async function registerSettlementDateShifts(
   }
   if (duplicate) return { ok: false, message: duplicate };
 
+  const failedWrites: string[] = [];
+  for (const o of found) {
+    if ((await syncSettlementDateShiftMetafield(admin, shopId, o.id)) === false)
+      failedWrites.push(o.name);
+  }
   const confirmedDays = await refreshAndFindConfirmed(
     admin,
     shopId,
@@ -236,7 +251,7 @@ export async function registerSettlementDateShifts(
   );
   return {
     ok: true,
-    message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引を ${toDate} に数えるよう登録しました。`,
+    message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引を ${toDate} に数えるよう登録しました。${metafieldWarning(failedWrites)}`,
     confirmedDays,
   };
 }
@@ -261,6 +276,11 @@ export async function voidSettlementDateShift(
     where: { id: row.id },
     data: { status: "voided", voidedAt: new Date(), voidedBy: by },
   });
+  const written = await syncSettlementDateShiftMetafield(
+    admin,
+    shopId,
+    row.orderId,
+  );
   const confirmedDays = await refreshAndFindConfirmed(
     admin,
     shopId,
@@ -269,9 +289,85 @@ export async function voidSettlementDateShift(
   );
   return {
     ok: true,
-    message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。`,
+    message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。${metafieldWarning(written === false ? [row.orderName ?? "注文"] : [])}`,
     confirmedDays,
   };
+}
+
+const DATE_SHIFT_METAFIELDS_SET = `#graphql
+  mutation SettlementDateShiftSet($metafields: [MetafieldsSetInput!]!) {
+    metafieldsSet(metafields: $metafields) {
+      metafields { key namespace }
+      userErrors { field message code }
+    }
+  }
+`;
+
+/**
+ * 注文メタフィールド pos.settlement_date_shifts を、その注文の登録（有効・取り消し済みの全部）から書き直す。
+ * ほかのシステム（ciara-system など）が同じ日に数えるため。仕様は docs/SETTLEMENT_DATE_SHIFT_METAFIELD.md。
+ * 特殊返金設定「注文への記録」がオンの店だけ書く（オフは null）。失敗しても登録は取り消さず false を返す。
+ */
+export async function syncSettlementDateShiftMetafield(
+  admin: AdminClient,
+  shopId: string,
+  orderId: string,
+): Promise<boolean | null> {
+  try {
+    if (!(await isOrderAdjustmentsMetafieldEnabled(shopId))) return null;
+    const rows = await prisma.settlementDateShift.findMany({
+      where: { shopId, orderId },
+      select: {
+        id: true,
+        fromDate: true,
+        toDate: true,
+        locationId: true,
+        status: true,
+        createdAt: true,
+        voidedAt: true,
+      },
+    });
+    const doc = buildDateShiftMetafieldDoc(rows);
+    const json = await adminGraphqlWithRetry<{
+      errors?: { message: string }[];
+      data?: { metafieldsSet?: { userErrors?: { message: string }[] } };
+    }>(
+      admin as unknown as AdminGraphqlClient,
+      DATE_SHIFT_METAFIELDS_SET,
+      {
+        variables: {
+          metafields: [
+            {
+              ownerId: orderId,
+              namespace: DATE_SHIFT_METAFIELD_NAMESPACE,
+              key: DATE_SHIFT_METAFIELD_KEY,
+              type: "json",
+              value: JSON.stringify(doc),
+            },
+          ],
+        },
+      },
+      "settlementDateShiftSet",
+    );
+    const errs = [
+      ...(json.errors ?? []).map((e) => e.message),
+      ...(json.data?.metafieldsSet?.userErrors ?? []).map((e) => e.message),
+    ];
+    if (errs.length > 0) throw new Error(errs.join("; "));
+    return true;
+  } catch (err) {
+    console.warn(
+      `[settlement-date-shift] metafield write failed shop=${shopId} order=${orderId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return false;
+  }
+}
+
+/** 注文の記録に書けなかった注文があれば、成功の文に足す一文 */
+function metafieldWarning(failedNames: string[]): string {
+  return failedNames.length > 0
+    ? ` ただし ${failedNames.join("・")} は注文の記録に書けませんでした（この画面と精算の数は直っています）。取り消してから登録し直してください。`
+    : "";
 }
 
 /** 売上サマリーの日次の数を直し、精算をもう確定している日を返す */
