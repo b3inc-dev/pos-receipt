@@ -1,0 +1,110 @@
+/**
+ * 打ち直しを元の日に数える（管理画面「打ち直しの日付」で登録した SettlementDateShift）。
+ *
+ * 登録 1 件 = 「注文 X の、取引があった日（fromDate）の決済・返金を、数える日（toDate）の精算に数える」。
+ * - 取引があった日の精算: その注文のその日の決済・返金を数えない（どのロケーションの精算でも）。
+ * - 数える日の精算: 注文を売ったロケーション（locationId）の精算にだけ、その注文の取引があった日の決済・返金を足す。
+ * 集計そのもの（支払方法の分け方・現金の上限・商品券の釣銭・点数・割引・税）は、注文ごとの「その日か」の判定を
+ * 差し替えるだけで今の集計（aggregateGasStyleForOrders）がそのまま行う。
+ */
+
+export type SettlementDateShiftRow = {
+  orderId: string;
+  locationId: string;
+  fromDate: string;
+  toDate: string;
+};
+
+export type DayPredicate = (iso?: string) => boolean;
+
+export type SettlementDateShiftPlan = {
+  /** 数える日がこの日で、この精算のロケーションの注文（今日の取得に入っていなければ足して読む） */
+  shiftedInOrderIds: string[];
+  /** この日の取引を別の日に数える注文 */
+  shiftedOutOrderIds: string[];
+  /** 注文ごとの「その日か」。登録の無い注文は undefined（ふつうの判定） */
+  inRangeForOrder: (orderId: string) => DayPredicate | undefined;
+};
+
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isYmd(v: unknown): v is string {
+  if (typeof v !== "string" || !YMD_RE.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+/** 2 つの日付の差（日数、絶対値） */
+export function daysBetweenYmd(a: string, b: string): number {
+  const ta = new Date(`${a}T00:00:00Z`).getTime();
+  const tb = new Date(`${b}T00:00:00Z`).getTime();
+  return Math.round(Math.abs(ta - tb) / 86_400_000);
+}
+
+/** 取引があった日と数える日を、どれだけ離してよいか（日数） */
+export const MAX_SHIFT_DAYS = 31;
+
+export function buildSettlementDateShiftPlan(input: {
+  targetDate: string;
+  rows: readonly SettlementDateShiftRow[];
+  inDay: DayPredicate;
+  /** 店のタイムゾーンでのその日の判定 */
+  rangeOf: (ymd: string) => DayPredicate;
+  /** 登録のロケーションがこの精算のロケーションか */
+  locationMatches: (locationId: string) => boolean;
+}): SettlementDateShiftPlan {
+  const { targetDate, rows, inDay, rangeOf, locationMatches } = input;
+  const outIds = new Set<string>();
+  const inRanges = new Map<string, DayPredicate[]>();
+  const rangeCache = new Map<string, DayPredicate>();
+  const range = (ymd: string) => {
+    let r = rangeCache.get(ymd);
+    if (!r) {
+      r = rangeOf(ymd);
+      rangeCache.set(ymd, r);
+    }
+    return r;
+  };
+
+  for (const row of rows) {
+    if (!row.orderId || row.fromDate === row.toDate) continue;
+    if (row.fromDate === targetDate) outIds.add(row.orderId);
+    if (row.toDate === targetDate && locationMatches(row.locationId)) {
+      const list = inRanges.get(row.orderId) ?? [];
+      list.push(range(row.fromDate));
+      inRanges.set(row.orderId, list);
+    }
+  }
+
+  const memo = new Map<string, DayPredicate>();
+  return {
+    shiftedInOrderIds: [...inRanges.keys()],
+    shiftedOutOrderIds: [...outIds],
+    inRangeForOrder(orderId: string) {
+      const isOut = outIds.has(orderId);
+      const extra = inRanges.get(orderId);
+      if (!isOut && !extra) return undefined;
+      let p = memo.get(orderId);
+      if (!p) {
+        p = (iso?: string) =>
+          (!isOut && inDay(iso)) || (extra ? extra.some((r) => r(iso)) : false);
+        memo.set(orderId, p);
+      }
+      return p;
+    },
+  };
+}
+
+/** 注文の決済・返金のうち、その日のものがあるか（登録のときの確かめ） */
+export function orderHasActivityOnDay(
+  order: {
+    transactions?: readonly { createdAt?: string | null }[] | null;
+    refunds?: readonly { createdAt?: string | null }[] | null;
+  },
+  inDay: DayPredicate,
+): boolean {
+  return (
+    (order.transactions ?? []).some((t) => inDay(t.createdAt ?? undefined)) ||
+    (order.refunds ?? []).some((r) => inDay(r.createdAt ?? undefined))
+  );
+}

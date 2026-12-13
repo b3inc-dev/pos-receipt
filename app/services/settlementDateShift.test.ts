@@ -1,0 +1,216 @@
+/**
+ * 打ち直しを元の日に数える（SettlementDateShift）の集計テスト。合成データだけ。DB / Shopify には触れない。
+ *
+ * 場面: 前の日に分割払いを間違えて打った注文（クレジット 3,000 ＋ 現金 2,000）を、次の日に全額返金して
+ * 新しい注文で打ち直した（クレジット 4,000 ＋ 別の支払方法 1,000）。2 つの注文の「次の日の取引」を前の日に数える。
+ */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  aggregateGasStyleForOrders,
+  totalFromPayBuckets,
+  type GasAggregateAttributionOpts,
+  type GasStyleOrder,
+} from "./settlementAggregatePure.server";
+import {
+  buildSettlementDateShiftPlan,
+  daysBetweenYmd,
+  isYmd,
+  orderHasActivityOnDay,
+  type SettlementDateShiftRow,
+} from "./settlementDateShiftPure.server";
+
+const STORE_A = "gid://shopify/Location/100";
+const STORE_B = "gid://shopify/Location/200";
+
+function jstDay(ymd: string): (iso?: string) => boolean {
+  const start = new Date(`${ymd}T00:00:00+09:00`).getTime();
+  const end = start + 24 * 60 * 60 * 1000;
+  return (iso?: string) => {
+    if (!iso) return false;
+    const t = new Date(iso).getTime();
+    return t >= start && t < end;
+  };
+}
+
+const DAY_PREV = "2026-12-12";
+const DAY = "2026-12-13";
+const AT_PREV = "2026-12-12T03:00:00Z";
+const AT_DAY = "2026-12-13T02:00:00Z";
+
+function money(amount: number) {
+  return { shopMoney: { amount: String(amount), currencyCode: "JPY" } };
+}
+type Tx = NonNullable<GasStyleOrder["transactions"]>[number];
+type Refund = NonNullable<GasStyleOrder["refunds"]>[number];
+
+function sale(id: string, gateway: string, amount: number, createdAt: string): Tx {
+  return { id, kind: "SALE", gateway, amountSet: money(amount), createdAt };
+}
+function refundTx(id: string, gateway: string, amount: number, createdAt: string): Tx {
+  return { id, kind: "REFUND", gateway, amountSet: money(amount), createdAt };
+}
+function refund(createdAt: string, qty: number, txs: { id: string; gateway: string; amount: number }[]): Refund {
+  return {
+    createdAt,
+    refundLineItems: [{ quantity: qty }],
+    transactions: txs.map((t) => ({ id: t.id, kind: "REFUND", gateway: t.gateway, amountSet: money(t.amount) })),
+  };
+}
+function order(id: string, total: number, transactions: Tx[], refunds: Refund[] = [], retail = STORE_A): GasStyleOrder {
+  return {
+    id: `gid://shopify/Order/${id}`,
+    note: null,
+    cancelledAt: null,
+    totalPriceSet: money(total),
+    totalTaxSet: { shopMoney: { amount: "0" } },
+    lineItems: { nodes: [{ quantity: 1, discountAllocations: [] }] },
+    transactions,
+    refunds,
+    retailLocation: { id: retail },
+  };
+}
+function attribution(loc: string): GasAggregateAttributionOpts {
+  return {
+    settlementLocationId: loc,
+    locIdRaw: loc.replace("gid://shopify/Location/", ""),
+    attributionCtx: {
+      mode: "order_transaction",
+      nonPosRefundFallbackMode: "order_retail_location",
+      nonPosRefundTargetLocationGid: null,
+    },
+  };
+}
+function netByMethod(pay: ReturnType<typeof aggregateGasStyleForOrders>["pay"]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(pay)) {
+    const n = Math.round(v.sale - v.refund);
+    if (n !== 0) out[k] = n;
+  }
+  return out;
+}
+function calc(paymentKey?: undefined) {
+  return {
+    saleDateBasis: "transaction" as const,
+    itemCountExcludedSkuKeys: new Set<string>(),
+    refundRemapRules: [],
+    locIdRaw: "100",
+    paymentKey,
+  };
+}
+
+// 前の日: 間違えて打った注文（総額 5,000）。次の日に全額返金
+const original = order(
+  "1",
+  5000,
+  [
+    sale("o1", "credit_card", 3000, AT_PREV),
+    sale("o2", "cash", 2000, AT_PREV),
+    refundTx("o3", "credit_card", 3000, AT_DAY),
+    refundTx("o4", "cash", 2000, AT_DAY),
+  ],
+  [refund(AT_DAY, 1, [
+    { id: "o3", gateway: "credit_card", amount: 3000 },
+    { id: "o4", gateway: "cash", amount: 2000 },
+  ])],
+);
+// 次の日: 打ち直した注文（クレジット 4,000 ＋ 別の支払方法 1,000）
+const redo = order("2", 5000, [sale("r1", "credit_card", 4000, AT_DAY), sale("r2", "JR Qpo", 1000, AT_DAY)]);
+// 次の日のふつうの売上（動かさない）
+const other = order("3", 800, [sale("x1", "cash", 800, AT_DAY)]);
+
+const rows: SettlementDateShiftRow[] = [
+  { orderId: original.id, locationId: STORE_A, fromDate: DAY, toDate: DAY_PREV },
+  { orderId: redo.id, locationId: STORE_A, fromDate: DAY, toDate: DAY_PREV },
+];
+
+function planFor(targetDate: string, loc = STORE_A, list = rows) {
+  return buildSettlementDateShiftPlan({
+    targetDate,
+    rows: list,
+    inDay: jstDay(targetDate),
+    rangeOf: jstDay,
+    locationMatches: (l) => l === loc,
+  });
+}
+
+describe("打ち直しを元の日に数える", () => {
+  it("登録が無ければ今までどおり（前の日は間違えた内訳、次の日に返金と打ち直し）", () => {
+    const prev = aggregateGasStyleForOrders([original], jstDay(DAY_PREV), attribution(STORE_A));
+    assert.deepEqual(netByMethod(prev.pay), { クレジットカード: 3000, 現金: 2000 });
+    const day = aggregateGasStyleForOrders([original, redo, other], jstDay(DAY), attribution(STORE_A));
+    assert.equal(totalFromPayBuckets(day.pay), 800);
+    assert.equal(day.refundsGross, 5000);
+  });
+
+  it("前の日の精算に、次の日の返金と打ち直しが入り、正しい内訳になる", () => {
+    const plan = planFor(DAY_PREV);
+    assert.deepEqual(plan.shiftedInOrderIds.sort(), [original.id, redo.id].sort());
+    const prev = aggregateGasStyleForOrders([original, redo], jstDay(DAY_PREV), attribution(STORE_A), undefined, {
+      ...calc(),
+      inRangeForOrder: plan.inRangeForOrder,
+    });
+    assert.deepEqual(netByMethod(prev.pay), { クレジットカード: 4000, "JR Qpo": 1000 });
+    assert.equal(totalFromPayBuckets(prev.pay), 5000);
+    assert.equal(prev.refundsGross, 5000);
+  });
+
+  it("次の日の精算からは、その 2 つの注文の取引が外れ、ほかの売上はそのまま", () => {
+    const plan = planFor(DAY);
+    assert.deepEqual(plan.shiftedOutOrderIds.sort(), [original.id, redo.id].sort());
+    const day = aggregateGasStyleForOrders([original, redo, other], jstDay(DAY), attribution(STORE_A), undefined, {
+      ...calc(),
+      inRangeForOrder: plan.inRangeForOrder,
+    });
+    assert.deepEqual(netByMethod(day.pay), { 現金: 800 });
+    assert.equal(day.refundsGross, 0);
+    assert.equal(day.saleOrderSet.size, 1);
+  });
+
+  it("2 日の合計は登録の前後で変わらない", () => {
+    const before =
+      totalFromPayBuckets(aggregateGasStyleForOrders([original], jstDay(DAY_PREV), attribution(STORE_A)).pay) +
+      totalFromPayBuckets(aggregateGasStyleForOrders([original, redo, other], jstDay(DAY), attribution(STORE_A)).pay);
+    const after =
+      totalFromPayBuckets(
+        aggregateGasStyleForOrders([original, redo], jstDay(DAY_PREV), attribution(STORE_A), undefined, {
+          ...calc(),
+          inRangeForOrder: planFor(DAY_PREV).inRangeForOrder,
+        }).pay,
+      ) +
+      totalFromPayBuckets(
+        aggregateGasStyleForOrders([original, redo, other], jstDay(DAY), attribution(STORE_A), undefined, {
+          ...calc(),
+          inRangeForOrder: planFor(DAY).inRangeForOrder,
+        }).pay,
+      );
+    assert.equal(after, before);
+  });
+
+  it("ほかのロケーションの精算には足さない（取引があった日から外すのはどこでも）", () => {
+    const plan = planFor(DAY_PREV, STORE_B);
+    assert.deepEqual(plan.shiftedInOrderIds, []);
+    assert.equal(plan.inRangeForOrder(redo.id), undefined);
+    const out = planFor(DAY, STORE_B);
+    assert.equal(out.inRangeForOrder(redo.id)?.(AT_DAY), false);
+  });
+
+  it("登録の無い注文はふつうの判定（undefined）", () => {
+    assert.equal(planFor(DAY).inRangeForOrder(other.id), undefined);
+  });
+
+  it("取引があった日と数える日が同じ登録は無視する", () => {
+    const plan = planFor(DAY, STORE_A, [{ orderId: redo.id, locationId: STORE_A, fromDate: DAY, toDate: DAY }]);
+    assert.equal(plan.inRangeForOrder(redo.id), undefined);
+  });
+
+  it("日付の確かめ", () => {
+    assert.equal(isYmd("2026-12-12"), true);
+    assert.equal(isYmd("2026-02-30"), false);
+    assert.equal(isYmd("2026/12/12"), false);
+    assert.equal(daysBetweenYmd("2026-12-13", "2026-12-12"), 1);
+    assert.equal(orderHasActivityOnDay(redo, jstDay(DAY)), true);
+    assert.equal(orderHasActivityOnDay(redo, jstDay(DAY_PREV)), false);
+    assert.equal(orderHasActivityOnDay(original, jstDay(DAY)), true);
+  });
+});

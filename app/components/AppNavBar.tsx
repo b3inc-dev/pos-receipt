@@ -23,6 +23,7 @@ const GROUP_PATHS: Record<string, string[]> = {
     "/app/settlement-calc-settings",
     "/app/settlement-print-layout",
     "/app/settlement-history",
+    "/app/settlement-date-shifts",
     "/app/special-refund-settings",
     "/app/special-refund-history",
     "/app/voucher-settings",

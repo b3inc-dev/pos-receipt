@@ -54,7 +54,11 @@ import {
   totalFromPayBuckets,
   type GasAggregateAttributionOpts,
 } from "./settlementAggregatePure.server";
-import { extractLocationNumericId } from "./refundAggregationPure.server";
+import { extractLocationNumericId, locationGidMatches } from "./refundAggregationPure.server";
+import {
+  buildSettlementDateShiftPlan,
+  type SettlementDateShiftPlan,
+} from "./settlementDateShiftPure.server";
 import {
   applySpecialRefundEventsToTotals,
   assertNoPendingSpecialRefunds,
@@ -435,6 +439,47 @@ const SETTLEMENT_ORDERS_QUERY = `#graphql
     }
   }
 `;
+
+/** 注文 GID の一覧から orders(query:) の id 指定を作る */
+function ordersByIdQuery(orderGids: readonly string[]): string {
+  return orderGids
+    .map((gid) => String(gid).match(/(\d+)$/)?.[1])
+    .filter((v): v is string => !!v)
+    .map((n) => `id:${n}`)
+    .join(" OR ");
+}
+
+/**
+ * その日に関わる「打ち直しを元の日に数える」登録を読み、注文ごとの判定を作る。登録が無ければ null（今までどおり）。
+ */
+async function loadSettlementDateShiftPlan(
+  shopId: string,
+  targetDate: string,
+  timezone: string,
+  inDay: (iso?: string) => boolean,
+  locationId: string,
+  locIdRaw: string,
+): Promise<SettlementDateShiftPlan | null> {
+  const rows = await prisma.settlementDateShift.findMany({
+    where: { shopId, status: "active", OR: [{ fromDate: targetDate }, { toDate: targetDate }] },
+    select: { orderId: true, locationId: true, fromDate: true, toDate: true },
+  });
+  if (rows.length === 0) return null;
+  return buildSettlementDateShiftPlan({
+    targetDate,
+    rows,
+    inDay,
+    rangeOf: (ymd) => {
+      const r = getDayRangeInUtc(ymd, timezone);
+      return (iso?: string) => {
+        if (!iso) return false;
+        const t = new Date(iso).getTime();
+        return t >= r.startUtc.getTime() && t <= r.endUtc.getTime();
+      };
+    },
+    locationMatches: (rowLocationId) => locationGidMatches(rowLocationId, locationId, locIdRaw),
+  });
+}
 
 /** GID または数値ロケーション ID から数値部分を取り出す */
 function extractLocationNumericId(locationId: string | null | undefined): string | null {
@@ -850,6 +895,18 @@ async function buildSettlementPreviewImpl(
     });
   }
 
+  // 打ち直しを元の日に数える（管理画面「打ち直しの日付」）。この日が取引があった日・数える日の登録だけ読む
+  const dateShiftPlan = await loadSettlementDateShiftPlan(shopId, targetDate, timezone, inDay, locationId, locIdRaw);
+  if (dateShiftPlan) {
+    const have = new Set(ordersUnion.map((o) => o.id));
+    const missing = dateShiftPlan.shiftedInOrderIds.filter((id) => !have.has(id));
+    if (missing.length > 0) {
+      await sleep(GRAPHQL_PAGE_DELAY_MS);
+      const shiftedRaw = await fetchAllOrders(admin, ordersByIdQuery(missing), "CREATED_AT");
+      ordersUnion = unionSettlementOrdersById(ordersUnion, shiftedRaw);
+    }
+  }
+
   const attributionOpts: GasAggregateAttributionOpts = {
     attributionCtx,
     settlementLocationId: locationId,
@@ -891,6 +948,7 @@ async function buildSettlementPreviewImpl(
     refundRemapRules: calcSettings.refundRemapRules,
     locIdRaw,
     paymentKey,
+    inRangeForOrder: dateShiftPlan?.inRangeForOrder,
   }, voucherDetectionRulesFromSettings(voucherSettings));
 
   const settlementSettings = await getAppSetting<Partial<SettlementSettings>>(shopId, SETTLEMENT_SETTINGS_KEY);

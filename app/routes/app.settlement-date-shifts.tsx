@@ -1,0 +1,275 @@
+/**
+ * /app/settlement-date-shifts — 打ち直しの日付
+ *
+ * 次の日に支払方法を打ち直した（返金して打ち直した）注文の、その日の決済・返金を、元の日の精算に数える登録。
+ * 集計での動きは app/services/settlementDateShiftPure.server.ts。
+ */
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { Form, useActionData, useLoaderData, useNavigate, useNavigation, useLocation } from "react-router";
+import { Page, Layout, Card, Text, Button, BlockStack, InlineStack, EmptyState, TextField, Badge } from "@shopify/polaris";
+import { useState } from "react";
+import { authenticate } from "../shopify.server";
+import prisma from "../db.server";
+import { resolveShop } from "../utils/shopResolver.server";
+import { addCalendarDaysToIsoDate, getShopCalendarToday } from "../utils/shopTimezone.server";
+import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
+import { TabGroupBar, SETTLEMENT_TABS } from "../components/TabGroupBar";
+import { ConfirmAction, StatusBanner, SuccessToast } from "../components/admin-ui";
+import { DateFilter } from "../components/DateFilter";
+import {
+  registerSettlementDateShifts,
+  voidSettlementDateShift,
+  type RegisterResult,
+} from "../services/settlementDateShift.server";
+
+const LIST_SIZE = 50;
+
+function byLabel(session: { onlineAccessInfo?: { associated_user?: { first_name?: string; last_name?: string } } }) {
+  const u = session.onlineAccessInfo?.associated_user;
+  return u ? [u.last_name, u.first_name].filter(Boolean).join(" ") || "管理画面" : "管理画面";
+}
+
+async function locationLabels(shopId: string): Promise<Map<string, string>> {
+  const rows = await prisma.location.findMany({
+    where: { shopId },
+    select: { shopifyLocationGid: true, name: true, displayName: true },
+  });
+  return new Map(rows.map((r) => [r.shopifyLocationGid, r.displayName?.trim() || r.name]));
+}
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const { admin, session } = await authenticate.admin(request);
+  const shop = await resolveShop(session.shop, admin);
+  const today = await getShopCalendarToday(admin, shop.id);
+  const labels = await locationLabels(shop.id);
+  const rows = await prisma.settlementDateShift.findMany({
+    where: { shopId: shop.id },
+    orderBy: { createdAt: "desc" },
+    take: LIST_SIZE,
+  });
+  return {
+    today,
+    yesterday: addCalendarDaysToIsoDate(today, -1),
+    items: rows.map((r) => ({
+      id: r.id,
+      orderName: r.orderName ?? "—",
+      location: labels.get(r.locationId) ?? "—",
+      fromDate: r.fromDate,
+      toDate: r.toDate,
+      note: r.note,
+      createdBy: r.createdBy,
+      status: r.status,
+      createdAt: r.createdAt.toISOString(),
+    })),
+  };
+}
+
+type ActionData = (RegisterResult & { intent: string; confirmedLabels?: string[] }) | undefined;
+
+export async function action({ request }: ActionFunctionArgs) {
+  const { admin, session } = await authenticate.admin(request);
+  const shop = await resolveShop(session.shop, admin);
+  const form = await request.formData();
+  const intent = String(form.get("intent") ?? "");
+  const by = byLabel(session as Parameters<typeof byLabel>[0]);
+  let result: RegisterResult;
+  if (intent === "register") {
+    result = await registerSettlementDateShifts(admin, shop.id, {
+      orderNames: String(form.get("orderNames") ?? ""),
+      fromDate: String(form.get("fromDate") ?? ""),
+      toDate: String(form.get("toDate") ?? ""),
+      note: String(form.get("note") ?? ""),
+      by,
+    });
+  } else if (intent === "void") {
+    result = await voidSettlementDateShift(admin, shop.id, String(form.get("id") ?? ""), by);
+  } else {
+    result = { ok: false, message: "操作が分かりませんでした。画面を再読み込みしてください。" };
+  }
+  if (!result.ok) return { ...result, intent };
+  const labels = await locationLabels(shop.id);
+  return {
+    ...result,
+    intent,
+    confirmedLabels: result.confirmedDays.map((d) => `${labels.get(d.locationId) ?? "ロケーション"} の ${d.date}`),
+  };
+}
+
+function formatJst(iso: string) {
+  return new Date(iso).toLocaleString("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export default function SettlementDateShiftsPage() {
+  const { today, yesterday, items } = useLoaderData<typeof loader>();
+  const actionData = useActionData<typeof action>() as ActionData;
+  const navigation = useNavigation();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const busy = navigation.state !== "idle" && navigation.formData?.get("intent") === "register";
+  const [orderNames, setOrderNames] = useState("");
+  const [fromDate, setFromDate] = useState(today);
+  const [toDate, setToDate] = useState(yesterday);
+  const [note, setNote] = useState("");
+
+  // お知らせ枠は 1 つだけ（UI ルール 5 章）: 失敗 → 注意 → 案内の順
+  let banner: { tone: "critical" | "warning" | "info"; heading: string; body: string } | null = null;
+  if (actionData && !actionData.ok) {
+    banner = {
+      tone: "critical",
+      heading: actionData.intent === "void" ? "取り消せませんでした" : "登録できませんでした",
+      body: actionData.message,
+    };
+  } else if (actionData?.ok && (actionData.confirmedLabels?.length ?? 0) > 0) {
+    banner = {
+      tone: "warning",
+      heading: "精算を確定し直してください",
+      body: `${actionData.confirmedLabels!.join("、")} は精算を確定済みです。POS の精算画面でその日を開き、右上の「更新」を押してから「今の数で再確定する」を押すと、正しい数で印刷できます。`,
+    };
+  }
+
+  return (
+    <PolarisPageWrapper>
+      <Page
+        title="打ち直しの日付"
+        subtitle="次の日に支払方法を打ち直した注文の決済・返金を、元の日の精算に数えます。"
+        backAction={{ content: "ホーム", onAction: () => navigate("/app" + (location.search || "")) }}
+      >
+        <TabGroupBar tabs={SETTLEMENT_TABS} />
+        <Layout>
+          <SuccessToast message={actionData?.ok ? actionData.message : null} trigger={actionData} />
+          {banner ? (
+            <Layout.Section>
+              <StatusBanner tone={banner.tone} heading={banner.heading}>
+                {banner.body}
+              </StatusBanner>
+            </Layout.Section>
+          ) : null}
+
+          <Layout.Section>
+            <Card>
+              <Form method="post">
+                <input type="hidden" name="intent" value="register" />
+                <input type="hidden" name="fromDate" value={fromDate} />
+                <input type="hidden" name="toDate" value={toDate} />
+                <BlockStack gap="300">
+                  <Text as="h2" variant="headingSm">
+                    打ち直しを登録
+                  </Text>
+                  <Text as="p" tone="subdued">
+                    返金した元の注文と、打ち直した新しい注文の両方を入れてください。その注文の「取引があった日」の決済・返金を、「数える日」の精算と売上サマリーに数えます。
+                  </Text>
+                  <TextField
+                    label="注文番号"
+                    name="orderNames"
+                    value={orderNames}
+                    onChange={setOrderNames}
+                    autoComplete="off"
+                    placeholder="#1001 #1002"
+                    helpText="2 件以上はスペースで区切ります（10 件まで）。"
+                  />
+                  <InlineStack gap="300" wrap>
+                    <DateFilter id="date-shift-from" label="取引があった日" value={fromDate} onChange={setFromDate} />
+                    <DateFilter id="date-shift-to" label="数える日" value={toDate} onChange={setToDate} />
+                  </InlineStack>
+                  <TextField
+                    label="メモ"
+                    name="note"
+                    value={note}
+                    onChange={setNote}
+                    autoComplete="off"
+                    maxLength={200}
+                    helpText="わけを残せます（なくてもかまいません）。"
+                  />
+                  <InlineStack>
+                    <Button submit variant="primary" loading={busy} disabled={busy || orderNames.trim() === ""}>
+                      登録する
+                    </Button>
+                  </InlineStack>
+                </BlockStack>
+              </Form>
+            </Card>
+          </Layout.Section>
+
+          <Layout.Section>
+            <Card padding="0">
+              {items.length === 0 ? (
+                <EmptyState heading="登録はまだありません" image="">
+                  <Text as="p" tone="subdued">
+                    上で注文番号と日付を入れて登録すると、ここに並びます。
+                  </Text>
+                </EmptyState>
+              ) : (
+                // スマホでは横スクロールさせず 1 件 1 枚のカードにする（data-label が各行の見出し。UI ルール v1.1 8章）
+                <div className="History-scroll">
+                  <table className="History-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">注文</th>
+                        <th scope="col">ロケーション</th>
+                        <th scope="col">取引があった日</th>
+                        <th scope="col">数える日</th>
+                        <th scope="col">メモ</th>
+                        <th scope="col">状態</th>
+                        <th scope="col">登録日時</th>
+                        <th scope="col">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {items.map((item) => (
+                        <tr key={item.id}>
+                          <td data-label="注文" className="History-id">
+                            <Text as="span" variant="bodyMd" fontWeight="semibold">
+                              {item.orderName}
+                            </Text>
+                          </td>
+                          <td data-label="ロケーション">{item.location}</td>
+                          <td data-label="取引があった日" className="History-keep">{item.fromDate}</td>
+                          <td data-label="数える日" className="History-keep">{item.toDate}</td>
+                          <td data-label="メモ" className="History-text">
+                            <Text as="span" variant="bodySm" tone="subdued">
+                              {item.note ?? "—"}
+                            </Text>
+                          </td>
+                          <td data-label="状態" className="History-keep">
+                            {item.status === "active" ? <Badge tone="success">有効</Badge> : <Badge>取り消し済み</Badge>}
+                          </td>
+                          <td data-label="登録日時" className="History-keep">
+                            <Text as="span" variant="bodySm" tone="subdued">
+                              {formatJst(item.createdAt)}
+                              {item.createdBy ? ` ${item.createdBy}` : ""}
+                            </Text>
+                          </td>
+                          <td data-label="操作" className="History-keep">
+                            {item.status === "active" ? (
+                              <ConfirmAction
+                                trigger="secondary"
+                                label="取り消す"
+                                heading="登録を取り消しますか"
+                                message={`${item.orderName} の ${item.fromDate} の決済・返金を、もとどおり ${item.fromDate} に数えます。`}
+                                confirmLabel="取り消す"
+                                fields={{ intent: "void", id: item.id }}
+                              />
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          </Layout.Section>
+        </Layout>
+      </Page>
+    </PolarisPageWrapper>
+  );
+}

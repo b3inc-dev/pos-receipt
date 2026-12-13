@@ -462,6 +462,11 @@ export type GasAggregateCalcOpts = {
    * 「精算の数え方」で「支払方法マスタで分ける」を選んだ店は paymentKeyMasterPure の resolver を渡す。
    */
   paymentKey?: PaymentKeyResolver;
+  /**
+   * 注文ごとの「その日か」の判定（打ち直しを元の日に数える登録。settlementDateShiftPure.server.ts）。
+   * undefined を返した注文と、渡さないときはふつうの判定（inRange）。
+   */
+  inRangeForOrder?: (orderId: string) => ((iso?: string) => boolean) | undefined;
 };
 
 export const DEFAULT_GAS_AGGREGATE_CALC_OPTS: GasAggregateCalcOpts = {
@@ -496,7 +501,7 @@ export function orderRefundsCountForSettlement(
  */
 export function aggregateGasStyleForOrders(
   orders: GasStyleOrder[],
-  inRange: (iso?: string) => boolean,
+  inRangeOfDay: (iso?: string) => boolean,
   attributionOpts?: GasAggregateAttributionOpts,
   /** ポイント利用額に数える割引（保存した「ポイント/会員施策設定」。無ければ初めの値） */
   pointRules: PointRedemptionRules = DEFAULT_POINT_REDEMPTION_RULES,
@@ -548,6 +553,8 @@ export function aggregateGasStyleForOrders(
   const voucherGatewayNames = voucherAppliedGatewayNames(voucherRules.keyword);
 
   for (const o of orders) {
+    // 打ち直しを元の日に数える登録のある注文は、その注文だけ「その日か」の判定を差し替える
+    const inRange = calcOpts.inRangeForOrder?.(o.id) ?? inRangeOfDay;
     const feeLineIds = nonSalesFeeLineIds(o.lineItems?.nodes);
     const attribution = decideRefundAttributionForSettlement(o, inRange, attributionOpts);
     if (attribution.mismatch) refundAttributionMismatchCount += 1;

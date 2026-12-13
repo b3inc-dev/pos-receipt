@@ -57,6 +57,7 @@ model Shop {
   receiptTemplates        ReceiptTemplate[]
   receiptIssues           ReceiptIssue[]
   printRecords            PrintRecord[]
+  settlementDateShifts    SettlementDateShift[]
   budgets                 Budget[]
   footfallReports         FootfallReport[]
   ciaraFootfallDailies    CiaraFootfallDaily[]
@@ -533,4 +534,32 @@ model PrintRecord {
   lastPrintedAt  DateTime @default(now())
 
   @@unique([shopId, kind, targetId])
+}
+
+// ========== 打ち直しを元の日に数える（管理画面で登録） ==========
+/// 注文の、ある日（fromDate）の決済・返金を、別の日（toDate）の精算に数える。
+/// 次の日に支払方法を打ち直した（返金して打ち直した）ときに、元の日の精算に寄せるために使う。
+model SettlementDateShift {
+  id         String    @id @default(cuid())
+  shopId     String
+  shop       Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  /// 注文の GID（gid://shopify/Order/…）
+  orderId    String
+  orderName  String?
+  /// 注文を売ったロケーションの GID。数える日の精算は、このロケーションにだけ足す
+  locationId String
+  /// 取引があった日（店のタイムゾーン、YYYY-MM-DD）
+  fromDate   String
+  /// 数える日（店のタイムゾーン、YYYY-MM-DD）
+  toDate     String
+  note       String?
+  createdBy  String?
+  status     String    @default("active") // active | voided
+  voidedAt   DateTime?
+  voidedBy   String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([shopId, fromDate])
+  @@index([shopId, toDate])
 }
