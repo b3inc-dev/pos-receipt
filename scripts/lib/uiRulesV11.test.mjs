@@ -111,7 +111,7 @@ test("保存の帯の囲みは、送る中身を作らず各画面の onSave に
 });
 
 // 表をスマホで 1 件 1 枚のカードにした画面（8章）
-const HISTORY_TABLE_SCREENS = ["app.receipt-history.tsx", "app.special-refund-history.tsx", "app.payment-methods.tsx"];
+const HISTORY_TABLE_SCREENS = ["app.receipt-history.tsx", "app.special-refund-history.tsx", "app.payment-methods.tsx", "app.settlement-date-shifts.tsx"];
 
 test("表は History-table にし、各セルに data-label を付ける（Polaris の IndexTable はスマホで横スクロールになる。8章）", () => {
   for (const file of HISTORY_TABLE_SCREENS) {
