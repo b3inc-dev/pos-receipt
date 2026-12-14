@@ -111,6 +111,7 @@ export async function action({ request }: ActionFunctionArgs) {
       ok: true,
       message: intent === "metafield_on" ? "注文への記録をオンにしました。" : "注文への記録をオフにしました。",
       confirmedDays: [],
+      summaryFailedDays: [],
     };
   } else if (intent === "backfill") {
     result = await backfillDateShiftMetafields(admin, shop.id);
@@ -125,7 +126,7 @@ export async function action({ request }: ActionFunctionArgs) {
     ...result,
     intent,
     confirmedLabels: result.confirmedDays.map((d) => `${labels.get(d.locationId) ?? "ロケーション"} の ${d.date}`),
-    summaryFailedLabels: result.summaryFailedDays.map((d) => `${labels.get(d.locationId) ?? "ロケーション"} の ${d.date}`),
+    summaryFailedLabels: (result.summaryFailedDays ?? []).map((d) => `${labels.get(d.locationId) ?? "ロケーション"} の ${d.date}`),
   };
 }
 
