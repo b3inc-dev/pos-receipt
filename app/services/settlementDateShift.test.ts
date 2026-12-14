@@ -15,13 +15,16 @@ import {
 import {
   buildSettlementDateShiftPlan,
   daysBetweenYmd,
+  isFutureYmd,
   isYmd,
   orderHasActivityOnDay,
+  pendingReconfirmDates,
   orderHasOtherLocationActivityOnDay,
   buildDateShiftMetafieldDoc,
   refundsLostAtRetailLocation,
   type SettlementDateShiftRow,
 } from "./settlementDateShiftPure.server";
+import { locationGidMatches } from "./refundAggregationPure.server";
 
 const STORE_A = "gid://shopify/Location/100";
 const STORE_B = "gid://shopify/Location/200";
@@ -320,5 +323,54 @@ describe("打ち直しを元の日に数える", () => {
     it("その日に返金が無ければ 0", () => {
       assert.equal(refundsLostAtRetailLocation(redo, jstDay(DAY), ctx({}) as never, STORE_A), 0);
     });
+  });
+});
+
+describe("先の日と再確定の印", () => {
+  it("今日より後の日は先の日として断る（今日と前の日は通す）", () => {
+    assert.equal(isFutureYmd("2026-12-15", "2026-12-14"), true);
+    assert.equal(isFutureYmd("2026-12-14", "2026-12-14"), false);
+    assert.equal(isFutureYmd("2026-12-13", "2026-12-14"), false);
+  });
+
+  const row = {
+    locationId: STORE_A,
+    fromDate: DAY,
+    toDate: DAY_PREV,
+    status: "active",
+    createdAt: new Date("2026-12-13T05:00:00Z"),
+    voidedAt: null,
+  };
+  const match = (a: string, b: string) => locationGidMatches(a, b);
+
+  it("登録より前に確定した日だけ「再確定がまだ」（数える日が先）", () => {
+    const confirmed = [
+      { locationId: STORE_A, targetDate: DAY_PREV, createdAt: new Date("2026-12-12T11:05:00Z") },
+      { locationId: "100", targetDate: DAY, createdAt: new Date("2026-12-13T04:00:00Z") },
+    ];
+    assert.deepEqual(pendingReconfirmDates(row, confirmed, match), [DAY_PREV, DAY]);
+  });
+
+  it("登録のあとに再確定した日は印を消す・確定していない日は印を出さない", () => {
+    const confirmed = [
+      { locationId: STORE_A, targetDate: DAY_PREV, createdAt: new Date("2026-12-12T11:05:00Z") },
+      { locationId: STORE_A, targetDate: DAY_PREV, createdAt: new Date("2026-12-13T06:00:00Z") },
+    ];
+    assert.deepEqual(pendingReconfirmDates(row, confirmed, match), []);
+  });
+
+  it("別のロケーションの確定は見ない", () => {
+    const confirmed = [
+      { locationId: STORE_B, targetDate: DAY_PREV, createdAt: new Date("2026-12-12T11:05:00Z") },
+    ];
+    assert.deepEqual(pendingReconfirmDates(row, confirmed, match), []);
+  });
+
+  it("取り消した行は、取り消しより前の確定で印を出す", () => {
+    const voided = { ...row, status: "voided", voidedAt: new Date("2026-12-13T08:00:00Z") };
+    const confirmed = [
+      { locationId: STORE_A, targetDate: DAY_PREV, createdAt: new Date("2026-12-13T06:00:00Z") },
+    ];
+    assert.deepEqual(pendingReconfirmDates(voided, confirmed, match), [DAY_PREV]);
   });
 });

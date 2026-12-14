@@ -564,6 +564,8 @@ model SettlementDateShift {
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
+  // 有効な行（status='active'）は shopId・orderId・fromDate で 1 つだけ: 部分一意インデックス
+  // "SettlementDateShift_active_order_fromDate_key" を migration 20261214090000 で作る（Prisma では書けない）
   @@index([shopId, fromDate])
   @@index([shopId, toDate])
 }

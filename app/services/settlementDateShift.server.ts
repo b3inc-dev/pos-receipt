@@ -4,6 +4,7 @@
  */
 import prisma from "../db.server";
 import {
+  getCalendarDateStringInTimeZone,
   getDayRangeInUtc,
   getShopTimezoneForDaily,
 } from "../utils/shopTimezone.server";
@@ -13,6 +14,7 @@ import {
 } from "./orderAdjustmentEdit.server";
 import {
   daysBetweenYmd,
+  isFutureYmd,
   isYmd,
   MAX_SHIFT_DAYS,
   orderHasActivityOnDay,
@@ -31,7 +33,11 @@ import {
 } from "./settlementDateShiftPure.server";
 import { loadRefundAggregationContext } from "./refundAggregation.server";
 import { fetchSettlementOrdersByIds } from "./settlementEngine.server";
-import { refundsLostAtRetailLocation } from "./settlementDateShiftPure.server";
+import {
+  pendingReconfirmDates,
+  refundsLostAtRetailLocation,
+} from "./settlementDateShiftPure.server";
+import { extractLocationNumericId } from "../utils/locationGid";
 
 type AdminClient = Parameters<typeof getShopTimezoneForDaily>[0];
 
@@ -98,6 +104,8 @@ export type RegisterResult =
       message: string;
       /** 精算をもう確定していて、POS で再確定が要る日（「ロケーション名 日付」） */
       confirmedDays: { locationId: string; date: string }[];
+      /** 売上サマリーの日次の数を直せなかった日（売上サマリーで再読み込みすれば直る） */
+      summaryFailedDays: { locationId: string; date: string }[];
     };
 
 export async function registerSettlementDateShifts(
@@ -134,6 +142,18 @@ export async function registerSettlementDateShifts(
   }
 
   const timezone = await getShopTimezoneForDaily(admin, shopId);
+  const today = getCalendarDateStringInTimeZone(new Date(), timezone);
+  if (isFutureYmd(fromDate, today))
+    return {
+      ok: false,
+      message: "「取引があった日」は今日までの日にしてください。",
+    };
+  if (isFutureYmd(toDate, today))
+    return {
+      ok: false,
+      message:
+        "「数える日」は今日までの日にしてください。先の日には数えられません。",
+    };
   const fromRange = getDayRangeInUtc(fromDate, timezone);
   const inFromDay = (iso?: string) => {
     if (!iso) return false;
@@ -271,6 +291,12 @@ export async function registerSettlementDateShifts(
       { isolationLevel: "Serializable" },
     );
   } catch (err) {
+    // 同じ注文・同じ日の有効な登録は DB でも 1 つだけ（部分一意インデックス）。ぶつかったら P2002
+    if ((err as { code?: string } | null)?.code === "P2002")
+      return {
+        ok: false,
+        message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引は、もう登録があります。画面を再読み込みして、一覧を確かめてください。`,
+      };
     // 同時の登録とぶつかった（P2034）など。何も登録していない
     console.warn(
       `[settlement-date-shift] register failed shop=${shopId}: ${err instanceof Error ? err.message : String(err)}`,
@@ -283,21 +309,22 @@ export async function registerSettlementDateShifts(
   }
   if (duplicate) return { ok: false, message: duplicate };
 
-  const failedWrites: string[] = [];
-  for (const o of found) {
-    if ((await syncSettlementDateShiftMetafield(admin, shopId, o.id)) === false)
-      failedWrites.push(o.name);
-  }
-  const confirmedDays = await refreshAndFindConfirmed(
+  // 精算・売上サマリーの数を先に直す（注文への記録は混むと時間がかかるので、そのあとに書く）
+  const refreshed = await refreshAndFindConfirmed(
     admin,
     shopId,
     found.map((o) => o.retailLocation!.id),
     [fromDate, toDate],
   );
+  const failedWrites: string[] = [];
+  for (const o of found) {
+    if ((await syncSettlementDateShiftMetafield(admin, shopId, o.id)) === false)
+      failedWrites.push(o.name);
+  }
   return {
     ok: true,
     message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引を ${toDate} に数えるよう登録しました。${metafieldWarning(failedWrites)}`,
-    confirmedDays,
+    ...refreshed,
   };
 }
 
@@ -327,21 +354,21 @@ export async function voidSettlementDateShift(
       metafieldSyncedAt: null,
     },
   });
-  const written = await syncSettlementDateShiftMetafield(
-    admin,
-    shopId,
-    row.orderId,
-  );
-  const confirmedDays = await refreshAndFindConfirmed(
+  const refreshed = await refreshAndFindConfirmed(
     admin,
     shopId,
     [row.locationId],
     [row.fromDate, row.toDate],
   );
+  const written = await syncSettlementDateShiftMetafield(
+    admin,
+    shopId,
+    row.orderId,
+  );
   return {
     ok: true,
     message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。${metafieldWarning(written === false ? [row.orderName ?? "注文"] : [])}`,
-    confirmedDays,
+    ...refreshed,
   };
 }
 
@@ -353,6 +380,41 @@ const DATE_SHIFT_METAFIELDS_SET = `#graphql
     }
   }
 `;
+
+const DATE_SHIFT_SYNC_MAX_ATTEMPTS = 3;
+
+async function writeDateShiftDoc(
+  admin: AdminClient,
+  orderId: string,
+  doc: ReturnType<typeof buildDateShiftMetafieldDoc>,
+): Promise<void> {
+  const json = await adminGraphqlWithRetry<{
+    errors?: { message: string }[];
+    data?: { metafieldsSet?: { userErrors?: { message: string }[] } };
+  }>(
+    admin as unknown as AdminGraphqlClient,
+    DATE_SHIFT_METAFIELDS_SET,
+    {
+      variables: {
+        metafields: [
+          {
+            ownerId: orderId,
+            namespace: DATE_SHIFT_METAFIELD_NAMESPACE,
+            key: DATE_SHIFT_METAFIELD_KEY,
+            type: "json",
+            value: JSON.stringify(doc),
+          },
+        ],
+      },
+    },
+    "settlementDateShiftSet",
+  );
+  const errs = [
+    ...(json.errors ?? []).map((e) => e.message),
+    ...(json.data?.metafieldsSet?.userErrors ?? []).map((e) => e.message),
+  ];
+  if (errs.length > 0) throw new Error(errs.join("; "));
+}
 
 /**
  * 注文メタフィールド pos.settlement_date_shifts を、その注文の登録（有効・取り消し済みの全部）から書き直す。
@@ -367,45 +429,34 @@ export async function syncSettlementDateShiftMetafield(
   const orderWhere = { shopId, orderId };
   try {
     if (!(await isDateShiftMetafieldEnabled(shopId))) return null;
-    const rows = await prisma.settlementDateShift.findMany({
-      where: { shopId, orderId },
-      select: {
-        id: true,
-        fromDate: true,
-        toDate: true,
-        locationId: true,
-        status: true,
-        createdAt: true,
-        voidedAt: true,
-      },
-    });
-    const doc = buildDateShiftMetafieldDoc(rows);
-    const json = await adminGraphqlWithRetry<{
-      errors?: { message: string }[];
-      data?: { metafieldsSet?: { userErrors?: { message: string }[] } };
-    }>(
-      admin as unknown as AdminGraphqlClient,
-      DATE_SHIFT_METAFIELDS_SET,
-      {
-        variables: {
-          metafields: [
-            {
-              ownerId: orderId,
-              namespace: DATE_SHIFT_METAFIELD_NAMESPACE,
-              key: DATE_SHIFT_METAFIELD_KEY,
-              type: "json",
-              value: JSON.stringify(doc),
-            },
-          ],
-        },
-      },
-      "settlementDateShiftSet",
-    );
-    const errs = [
-      ...(json.errors ?? []).map((e) => e.message),
-      ...(json.data?.metafieldsSet?.userErrors ?? []).map((e) => e.message),
-    ];
-    if (errs.length > 0) throw new Error(errs.join("; "));
+    const loadDoc = async () =>
+      buildDateShiftMetafieldDoc(
+        await prisma.settlementDateShift.findMany({
+          where: { shopId, orderId },
+          select: {
+            id: true,
+            fromDate: true,
+            toDate: true,
+            locationId: true,
+            status: true,
+            createdAt: true,
+            voidedAt: true,
+          },
+        }),
+      );
+    // 同じ注文の登録と取り消しが同時に走ると、先に読んだ側の古い中身があとから書かれることがある。
+    // 書いたあと DB から作り直して比べ、変わっていれば書き直す（pos.adjustments と同じやり方）
+    let doc = await loadDoc();
+    for (let attempt = 1; ; attempt++) {
+      await writeDateShiftDoc(admin, orderId, doc);
+      const after = await loadDoc();
+      if (JSON.stringify(after.entries) === JSON.stringify(doc.entries)) break;
+      if (attempt >= DATE_SHIFT_SYNC_MAX_ATTEMPTS)
+        throw new Error(
+          "同じ注文への登録が続いたため、注文の記録を最新にできませんでした",
+        );
+      doc = after;
+    }
     await prisma.settlementDateShift.updateMany({
       where: orderWhere,
       data: { metafieldSyncedAt: new Date(), metafieldSyncError: null },
@@ -499,6 +550,7 @@ export async function backfillDateShiftMetafields(
       ok: true,
       message: "まだ書いていない注文はありません。",
       confirmedDays: [],
+      summaryFailedDays: [],
     };
   const failed: string[] = [];
   for (const r of rows) {
@@ -519,6 +571,7 @@ export async function backfillDateShiftMetafields(
         : "") +
       (left > 0 ? ` 残り ${left} 件です。もう一度押してください。` : ""),
     confirmedDays: [],
+    summaryFailedDays: [],
   };
 }
 
@@ -529,20 +582,69 @@ function metafieldWarning(failedNames: string[]): string {
     : "";
 }
 
-/** 売上サマリーの日次の数を直し、精算をもう確定している日を返す */
+/** 売上サマリーの日次の数を直し、精算をもう確定している日と、直せなかった日を返す */
 async function refreshAndFindConfirmed(
   admin: AdminClient,
   shopId: string,
   locationIds: string[],
   dates: string[],
-): Promise<{ locationId: string; date: string }[]> {
-  const out: { locationId: string; date: string }[] = [];
+): Promise<{
+  confirmedDays: { locationId: string; date: string }[];
+  summaryFailedDays: { locationId: string; date: string }[];
+}> {
+  const confirmedDays: { locationId: string; date: string }[] = [];
+  const summaryFailedDays: { locationId: string; date: string }[] = [];
   for (const locationId of new Set(locationIds)) {
     for (const date of new Set(dates)) {
-      await refreshDailySummaryForAdjustment(admin, shopId, locationId, date);
+      if (!(await refreshDailySummaryForAdjustment(admin, shopId, locationId, date)))
+        summaryFailedDays.push({ locationId, date });
       if (await isSettlementConfirmedFor(shopId, locationId, date))
-        out.push({ locationId, date });
+        confirmedDays.push({ locationId, date });
     }
+  }
+  return { confirmedDays, summaryFailedDays };
+}
+
+/**
+ * 一覧の各登録について、まだ再確定していない日（確定済みの精算が登録・取り消しより前の日）。
+ * 点検と置き換え済み（superseded）は数えない。
+ */
+export async function loadPendingReconfirm(
+  shopId: string,
+  rows: {
+    id: string;
+    locationId: string;
+    fromDate: string;
+    toDate: string;
+    status: string;
+    createdAt: Date;
+    voidedAt: Date | null;
+  }[],
+): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (rows.length === 0) return out;
+  const locIds = new Set<string>();
+  for (const r of rows) {
+    locIds.add(r.locationId);
+    const raw = extractLocationNumericId(r.locationId);
+    if (raw) locIds.add(raw);
+  }
+  const dates = [...new Set(rows.flatMap((r) => [r.fromDate, r.toDate]))];
+  const settlements = await prisma.settlement.findMany({
+    where: {
+      shopId,
+      locationId: { in: [...locIds] },
+      targetDate: { in: dates },
+      status: { in: ["completed", "printed"] },
+    },
+    select: { locationId: true, targetDate: true, createdAt: true, periodLabel: true },
+  });
+  const confirmed = settlements
+    .filter((s) => !s.periodLabel?.startsWith("点検_"))
+    .map((s) => ({ locationId: s.locationId, targetDate: s.targetDate, createdAt: s.createdAt }));
+  for (const r of rows) {
+    const pending = pendingReconfirmDates(r, confirmed, (a, b) => locationGidMatches(a, b));
+    if (pending.length > 0) out.set(r.id, pending);
   }
   return out;
 }

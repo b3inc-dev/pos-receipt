@@ -234,3 +234,50 @@ export function refundsLostAtRetailLocation(
   }).refundsGross;
   return Math.max(0, Math.round(actual - counted));
 }
+
+/** 「数える日」「取引があった日」に先の日（店の今日より後）が入っていないか。YYYY-MM-DD は文字で比べられる */
+export function isFutureYmd(ymd: string, todayYmd: string): boolean {
+  return ymd > todayYmd;
+}
+
+export type ConfirmedSettlementStamp = {
+  /** 精算の行のロケーション（GID でも数字だけでもよい） */
+  locationId: string;
+  targetDate: string;
+  /** 確定（再確定）した時刻 = 精算の行ができた時刻 */
+  createdAt: Date;
+};
+
+/**
+ * 登録（または取り消し）のあとにまだ再確定していない日。
+ * その日・その店で確定済みの精算がいちばん新しくても登録・取り消しより前なら、確定値は古い数のまま。
+ * 確定済みの精算が無い日は、ふつうに精算すれば今の数になるので入れない。
+ * 再確定で数が変わらなかったときは行が新しくならないため、印は残る（画面で「数が同じならそのままでよい」と案内する）。
+ */
+export function pendingReconfirmDates(
+  row: {
+    locationId: string;
+    fromDate: string;
+    toDate: string;
+    status: string;
+    createdAt: Date;
+    voidedAt?: Date | null;
+  },
+  confirmed: ConfirmedSettlementStamp[],
+  locationMatches: (a: string, b: string) => boolean,
+): string[] {
+  const changedAt =
+    row.status === "active" ? row.createdAt : (row.voidedAt ?? row.createdAt);
+  const out: string[] = [];
+  for (const date of [row.toDate, row.fromDate]) {
+    let latest: number | null = null;
+    for (const s of confirmed) {
+      if (s.targetDate !== date || !locationMatches(s.locationId, row.locationId))
+        continue;
+      const t = s.createdAt.getTime();
+      if (latest === null || t > latest) latest = t;
+    }
+    if (latest !== null && latest < changedAt.getTime()) out.push(date);
+  }
+  return out;
+}

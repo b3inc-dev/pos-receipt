@@ -20,6 +20,7 @@ import {
   backfillDateShiftMetafields,
   countDateShiftOrdersNotWritten,
   isDateShiftMetafieldEnabled,
+  loadPendingReconfirm,
   registerSettlementDateShifts,
   setDateShiftMetafieldEnabled,
   voidSettlementDateShift,
@@ -60,6 +61,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
         notWritten: await countDateShiftOrdersNotWritten(shop.id),
       }
     : null;
+  const pending = await loadPendingReconfirm(shop.id, rows);
   return {
     today,
     yesterday: addCalendarDaysToIsoDate(today, -1),
@@ -76,11 +78,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
       createdAt: r.createdAt.toISOString(),
       written: r.metafieldSyncedAt != null && !r.metafieldSyncError,
       writeError: r.metafieldSyncError,
+      /** 登録・取り消しのあと、まだ再確定していない日（数える日が先） */
+      pendingReconfirm: pending.get(r.id) ?? [],
     })),
   };
 }
 
-type ActionData = (RegisterResult & { intent: string; confirmedLabels?: string[] }) | undefined;
+type ActionData =
+  | (RegisterResult & { intent: string; confirmedLabels?: string[]; summaryFailedLabels?: string[] })
+  | undefined;
 
 export async function action({ request }: ActionFunctionArgs) {
   const { admin, session } = await authenticate.admin(request);
@@ -119,6 +125,7 @@ export async function action({ request }: ActionFunctionArgs) {
     ...result,
     intent,
     confirmedLabels: result.confirmedDays.map((d) => `${labels.get(d.locationId) ?? "ロケーション"} の ${d.date}`),
+    summaryFailedLabels: result.summaryFailedDays.map((d) => `${labels.get(d.locationId) ?? "ロケーション"} の ${d.date}`),
   };
 }
 
@@ -158,11 +165,29 @@ export default function SettlementDateShiftsPage() {
             : "注文に書けませんでした",
       body: actionData.message,
     };
-  } else if (actionData?.ok && (actionData.confirmedLabels?.length ?? 0) > 0) {
+  } else if (
+    actionData?.ok &&
+    ((actionData.confirmedLabels?.length ?? 0) > 0 || (actionData.summaryFailedLabels?.length ?? 0) > 0)
+  ) {
+    const parts: string[] = [];
+    if ((actionData.confirmedLabels?.length ?? 0) > 0)
+      parts.push(
+        `${actionData.confirmedLabels!.join("、")} は精算を確定済みです。POS の精算画面でその日を開き、右上の「更新」を押してから「今の数で再確定する」を押すと、正しい数で印刷できます。「再印字」では前の数のまま出ます。日が 2 つあるときは、両方の日を確定し直してください。`,
+      );
+    if ((actionData.summaryFailedLabels?.length ?? 0) > 0)
+      parts.push(
+        `${actionData.summaryFailedLabels!.join("、")} の売上サマリーの数を直せませんでした。売上サマリーでその日を開いて「再読み込み」を押してください。`,
+      );
     banner = {
       tone: "warning",
-      heading: "精算を確定し直してください",
-      body: `${actionData.confirmedLabels!.join("、")} は精算を確定済みです。POS の精算画面でその日を開き、右上の「更新」を押してから「今の数で再確定する」を押すと、正しい数で印刷できます。`,
+      heading: (actionData.confirmedLabels?.length ?? 0) > 0 ? "精算を確定し直してください" : "売上サマリーを再読み込みしてください",
+      body: parts.join(""),
+    };
+  } else if (items.some((i) => i.pendingReconfirm.length > 0)) {
+    banner = {
+      tone: "warning",
+      heading: "再確定がまだの日があります",
+      body: "一覧の「再確定がまだ」の日は、登録や取り消しより前に精算を確定しています。POS の精算画面でその日を開き、右上の「更新」を押してから「今の数で再確定する」を押してください。「更新」で数が変わっていなければ、そのままで大丈夫です。",
     };
   }
 
@@ -324,7 +349,7 @@ export default function SettlementDateShiftsPage() {
                             </Text>
                           </td>
                           <td data-label="状態" className="History-keep">
-                            <BlockStack gap="100">
+                            <BlockStack gap="100" inlineAlign="start">
                               {item.status === "active" ? <Badge tone="success">有効</Badge> : <Badge>取り消し済み</Badge>}
                               {metafield?.on && item.writeError ? (
                                 <Text as="span" variant="bodySm" tone="critical">
@@ -335,6 +360,14 @@ export default function SettlementDateShiftsPage() {
                                 <Text as="span" variant="bodySm" tone="subdued">
                                   注文にまだ書いていません
                                 </Text>
+                              ) : null}
+                              {item.pendingReconfirm.length > 0 ? (
+                                <>
+                                  <Badge tone="warning">再確定がまだ</Badge>
+                                  <Text as="span" variant="bodySm" tone="subdued">
+                                    {item.pendingReconfirm.join("・")}
+                                  </Text>
+                                </>
                               ) : null}
                             </BlockStack>
                           </td>
