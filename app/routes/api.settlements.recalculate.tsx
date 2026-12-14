@@ -124,6 +124,17 @@ export async function action({ request }: ActionFunctionArgs) {
         // キャッシュ更新失敗は精算結果に影響させない
       }
       const diff = diffConfirmedVsLive(confirmedPreview, livePreview);
+      if (diff.changedFields.length === 0) {
+        // 今の数と確定値が同じだと確かめた時刻を残す（数は変えない。打ち直しの日付の「再確定がまだ」を消すため）
+        try {
+          await prisma.settlement.update({
+            where: { id: confirmed.id },
+            data: { reconfirmCheckedAt: new Date() },
+          });
+        } catch {
+          // 残せなくても精算の結果には影響させない
+        }
+      }
       return corsJson({
         ok: true,
         confirmed: true,

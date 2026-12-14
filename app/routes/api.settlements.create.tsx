@@ -175,6 +175,15 @@ export async function action({ request }: ActionFunctionArgs) {
       if (raced && reconfirm) {
         const diff = diffConfirmedVsLive(settlementRowToPreview(raced, ""), preview);
         if (diff.changedFields.length === 0) {
+          // 今の数と確定値が同じだと確かめた時刻を残す（確定値は変えない。打ち直しの日付の「再確定がまだ」を消すため）
+          try {
+            await prisma.settlement.update({
+              where: { id: raced.id },
+              data: { reconfirmCheckedAt: new Date() },
+            });
+          } catch {
+            // 残せなくても精算の結果には影響させない
+          }
           return corsJson(
             { ...(await confirmedSettlementBody(raced)), reconfirmed: false },
             { status: 200 },
