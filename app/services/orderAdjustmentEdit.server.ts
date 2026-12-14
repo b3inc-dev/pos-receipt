@@ -33,19 +33,22 @@ export async function refreshDailySummaryForAdjustment(
   shopId: string,
   locationId: string,
   targetDate: string,
-): Promise<void> {
+): Promise<boolean> {
   const locationGid = normalizeLocationGid(locationId);
-  if (!locationGid) return;
+  if (!locationGid) return false;
   try {
     const loc = await prisma.location.findFirst({
       where: { shopId, shopifyLocationGid: locationGid },
       select: { name: true },
     });
     await computeAndCacheDailySummary(admin, shopId, locationGid, loc?.name ?? "", targetDate);
+    return true;
   } catch (err) {
     console.warn(
       `[order-adjustments] daily summary refresh failed shop=${shopId} date=${targetDate}: ${err instanceof Error ? err.message : String(err)}`,
     );
+    // 呼び出し側が「売上サマリーを直せなかった」を画面に出せるように返す（ほかの呼び出し側は今までどおり無視してよい）
+    return false;
   }
 }
 

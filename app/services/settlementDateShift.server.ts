@@ -4,6 +4,7 @@
  */
 import prisma from "../db.server";
 import {
+  getCalendarDateStringInTimeZone,
   getDayRangeInUtc,
   getShopTimezoneForDaily,
 } from "../utils/shopTimezone.server";
@@ -13,6 +14,7 @@ import {
 } from "./orderAdjustmentEdit.server";
 import {
   daysBetweenYmd,
+  isFutureYmd,
   isYmd,
   MAX_SHIFT_DAYS,
   orderHasActivityOnDay,
@@ -21,7 +23,11 @@ import {
 import { locationGidMatches } from "./refundAggregationPure.server";
 import { loadRefundAggregationContext } from "./refundAggregation.server";
 import { fetchSettlementOrdersByIds } from "./settlementEngine.server";
-import { refundsLostAtRetailLocation } from "./settlementDateShiftPure.server";
+import {
+  pendingReconfirmDates,
+  refundsLostAtRetailLocation,
+} from "./settlementDateShiftPure.server";
+import { extractLocationNumericId } from "../utils/locationGid";
 
 type AdminClient = Parameters<typeof getShopTimezoneForDaily>[0];
 
@@ -88,6 +94,8 @@ export type RegisterResult =
       message: string;
       /** 精算をもう確定していて、POS で再確定が要る日（「ロケーション名 日付」） */
       confirmedDays: { locationId: string; date: string }[];
+      /** 売上サマリーの日次の数を直せなかった日（売上サマリーで再読み込みすれば直る） */
+      summaryFailedDays: { locationId: string; date: string }[];
     };
 
 export async function registerSettlementDateShifts(
@@ -124,6 +132,18 @@ export async function registerSettlementDateShifts(
   }
 
   const timezone = await getShopTimezoneForDaily(admin, shopId);
+  const today = getCalendarDateStringInTimeZone(new Date(), timezone);
+  if (isFutureYmd(fromDate, today))
+    return {
+      ok: false,
+      message: "「取引があった日」は今日までの日にしてください。",
+    };
+  if (isFutureYmd(toDate, today))
+    return {
+      ok: false,
+      message:
+        "「数える日」は今日までの日にしてください。先の日には数えられません。",
+    };
   const fromRange = getDayRangeInUtc(fromDate, timezone);
   const inFromDay = (iso?: string) => {
     if (!iso) return false;
@@ -261,6 +281,12 @@ export async function registerSettlementDateShifts(
       { isolationLevel: "Serializable" },
     );
   } catch (err) {
+    // 同じ注文・同じ日の有効な登録は DB でも 1 つだけ（部分一意インデックス）。ぶつかったら P2002
+    if ((err as { code?: string } | null)?.code === "P2002")
+      return {
+        ok: false,
+        message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引は、もう登録があります。画面を再読み込みして、一覧を確かめてください。`,
+      };
     // 同時の登録とぶつかった（P2034）など。何も登録していない
     console.warn(
       `[settlement-date-shift] register failed shop=${shopId}: ${err instanceof Error ? err.message : String(err)}`,
@@ -273,7 +299,7 @@ export async function registerSettlementDateShifts(
   }
   if (duplicate) return { ok: false, message: duplicate };
 
-  const confirmedDays = await refreshAndFindConfirmed(
+  const refreshed = await refreshAndFindConfirmed(
     admin,
     shopId,
     found.map((o) => o.retailLocation!.id),
@@ -282,7 +308,7 @@ export async function registerSettlementDateShifts(
   return {
     ok: true,
     message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引を ${toDate} に数えるよう登録しました。`,
-    confirmedDays,
+    ...refreshed,
   };
 }
 
@@ -306,7 +332,7 @@ export async function voidSettlementDateShift(
     where: { id: row.id },
     data: { status: "voided", voidedAt: new Date(), voidedBy: by },
   });
-  const confirmedDays = await refreshAndFindConfirmed(
+  const refreshed = await refreshAndFindConfirmed(
     admin,
     shopId,
     [row.locationId],
@@ -315,24 +341,73 @@ export async function voidSettlementDateShift(
   return {
     ok: true,
     message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。`,
-    confirmedDays,
+    ...refreshed,
   };
 }
 
-/** 売上サマリーの日次の数を直し、精算をもう確定している日を返す */
+/** 売上サマリーの日次の数を直し、精算をもう確定している日と、直せなかった日を返す */
 async function refreshAndFindConfirmed(
   admin: AdminClient,
   shopId: string,
   locationIds: string[],
   dates: string[],
-): Promise<{ locationId: string; date: string }[]> {
-  const out: { locationId: string; date: string }[] = [];
+): Promise<{
+  confirmedDays: { locationId: string; date: string }[];
+  summaryFailedDays: { locationId: string; date: string }[];
+}> {
+  const confirmedDays: { locationId: string; date: string }[] = [];
+  const summaryFailedDays: { locationId: string; date: string }[] = [];
   for (const locationId of new Set(locationIds)) {
     for (const date of new Set(dates)) {
-      await refreshDailySummaryForAdjustment(admin, shopId, locationId, date);
+      if (!(await refreshDailySummaryForAdjustment(admin, shopId, locationId, date)))
+        summaryFailedDays.push({ locationId, date });
       if (await isSettlementConfirmedFor(shopId, locationId, date))
-        out.push({ locationId, date });
+        confirmedDays.push({ locationId, date });
     }
+  }
+  return { confirmedDays, summaryFailedDays };
+}
+
+/**
+ * 一覧の各登録について、まだ再確定していない日（確定済みの精算が登録・取り消しより前の日）。
+ * 点検と置き換え済み（superseded）は数えない。
+ */
+export async function loadPendingReconfirm(
+  shopId: string,
+  rows: {
+    id: string;
+    locationId: string;
+    fromDate: string;
+    toDate: string;
+    status: string;
+    createdAt: Date;
+    voidedAt: Date | null;
+  }[],
+): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (rows.length === 0) return out;
+  const locIds = new Set<string>();
+  for (const r of rows) {
+    locIds.add(r.locationId);
+    const raw = extractLocationNumericId(r.locationId);
+    if (raw) locIds.add(raw);
+  }
+  const dates = [...new Set(rows.flatMap((r) => [r.fromDate, r.toDate]))];
+  const settlements = await prisma.settlement.findMany({
+    where: {
+      shopId,
+      locationId: { in: [...locIds] },
+      targetDate: { in: dates },
+      status: { in: ["completed", "printed"] },
+    },
+    select: { locationId: true, targetDate: true, createdAt: true, periodLabel: true },
+  });
+  const confirmed = settlements
+    .filter((s) => !s.periodLabel?.startsWith("点検_"))
+    .map((s) => ({ locationId: s.locationId, targetDate: s.targetDate, createdAt: s.createdAt }));
+  for (const r of rows) {
+    const pending = pendingReconfirmDates(r, confirmed, (a, b) => locationGidMatches(a, b));
+    if (pending.length > 0) out.set(r.id, pending);
   }
   return out;
 }
