@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { GraphqlQueryError } from "@shopify/shopify-api";
 import {
   classifyGiftCardsPage,
   describeShopifyErrorKind,
@@ -244,5 +245,65 @@ describe("例外のログに出す Shopify の返事の種類", () => {
       body: { errors: [{ extensions: { code: "BAD<script>taro@example.com" } }] },
     });
     assert.equal(describeShopifyErrorKind(err), "name=Error graphql=OTHER");
+  });
+  it("本物の GraphqlQueryError（@shopify/shopify-api）の形: code は body.errors.graphQLErrors にある", () => {
+    const response = new Response("{}", { status: 200, headers: { "x-request-id": "req-secret" } });
+    const err = new GraphqlQueryError({
+      message: "Access denied for giftCards field.",
+      response: response as never,
+      headers: { "X-Request-Id": "req-secret" },
+      body: {
+        errors: {
+          networkStatusCode: 200,
+          message: "GraphQL Client: An error occurred while fetching from the API.",
+          graphQLErrors: [{ message: "Access denied for giftCards field.", extensions: { code: "ACCESS_DENIED" } }],
+        },
+      } as never,
+    });
+    const s = describeShopifyErrorKind(err);
+    assert.equal(s, "name=GraphqlQueryError http=200 graphql=ACCESS_DENIED");
+    assert.ok(!s.includes("req-secret") && !s.includes("Access denied"));
+  });
+
+  it("null・undefined・循環・配列でない errors でも投げない", () => {
+    assert.equal(describeShopifyErrorKind(null), "name=object");
+    assert.equal(describeShopifyErrorKind(undefined), "name=undefined");
+    const loop: Record<string, unknown> = Object.assign(new Error("loop"), {});
+    loop.body = { errors: loop };
+    loop.response = loop;
+    assert.equal(describeShopifyErrorKind(loop), "name=Error");
+    const notArray = Object.assign(new Error("x"), { body: { errors: "text" }, response: { errors: 42 } });
+    assert.equal(describeShopifyErrorKind(notArray), "name=Error");
+  });
+
+  it("投げる getter や Proxy があっても投げずに unknown を返す", () => {
+    const getterErr = new Error("x");
+    Object.defineProperty(getterErr, "response", {
+      get() {
+        throw new Error("boom");
+      },
+    });
+    assert.equal(describeShopifyErrorKind(getterErr), "unknown");
+    const proxy = new Proxy({}, {
+      get() {
+        throw new Error("boom");
+      },
+    });
+    assert.equal(describeShopifyErrorKind(proxy), "unknown");
+  });
+
+  it("ログの処理が失敗する例外でも、代わりのクエリへ回る（精算のもとの流れを変えない）", async () => {
+    const weird = () => {
+      const err = new Error("x");
+      Object.defineProperty(err, "response", {
+        get() {
+          throw new Error("boom");
+        },
+      });
+      throw err;
+    };
+    const { admin, calls } = fakeAdmin([weird, okPage([card("1", 1000)], false, null)]);
+    assert.deepEqual(await run(admin), { amount: 1000, count: 1 });
+    assert.equal(calls.length, 2);
   });
 });

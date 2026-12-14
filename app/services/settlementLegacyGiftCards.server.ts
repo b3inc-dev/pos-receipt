@@ -226,9 +226,18 @@ async function fetchGiftCardsPage(
  * 例外から「Shopify の返事の種類」だけを取り出して、ログ用の短い文にする。
  * HTTP の番号（403・502 など）と GraphQL のエラーの code（ACCESS_DENIED・INTERNAL_SERVER_ERROR など）だけを出し、
  * エラーの文・応答の中身・注文やお客様の情報は出さない。
- * 例: `name=GraphqlQueryError http=403` / `name=Error graphql=INTERNAL_SERVER_ERROR` / `name=TypeError`
+ * 例: `name=GraphqlQueryError http=200 graphql=ACCESS_DENIED` / `name=HttpResponseError http=403` / `name=TypeError`
+ * ログのための処理なので、途中で何が起きても投げずに `unknown` を返す（精算のもとの流れを変えない）。
  */
 export function describeShopifyErrorKind(err: unknown): string {
+  try {
+    return describeShopifyErrorKindUnsafe(err);
+  } catch {
+    return "unknown";
+  }
+}
+
+function describeShopifyErrorKindUnsafe(err: unknown): string {
   const parts: string[] = [];
   const name =
     err instanceof Error
@@ -260,9 +269,12 @@ export function describeShopifyErrorKind(err: unknown): string {
     }
   };
   const body = asRecord(e.body);
+  const bodyErrors = asRecord(body?.errors);
   const responseBody = asRecord(response?.body);
   const responseErrors = asRecord(response?.errors);
   collect(body?.errors);
+  // @shopify/shopify-api の GraphqlQueryError: response は fetch の Response（status 200）、code は body.errors.graphQLErrors にある
+  collect(bodyErrors?.graphQLErrors);
   collect(response?.errors);
   collect(responseErrors?.graphQLErrors);
   collect(response?.graphQLErrors);
