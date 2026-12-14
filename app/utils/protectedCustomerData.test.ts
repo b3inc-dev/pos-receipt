@@ -66,3 +66,31 @@ test("Throttled を使い切ったら ThrottledExhaustedError を投げる（読
   );
   assert.equal(admin.calls.filter((q) => q === "LITE").length, 0);
 });
+
+test("見切る時刻を過ぎる待ちはしない（POS の画面）", async () => {
+  let t = 0;
+  const admin = fakeAdmin(() => new Error("Throttled"));
+  const waits: number[] = [];
+  await assert.rejects(
+    graphqlWithCustomerFallback(admin, "FULL", "LITE", {}, "x", {
+      now: () => t,
+      deadlineAt: 12_000,
+      sleep: async (ms) => { waits.push(ms); t += ms; },
+    }),
+    (e: unknown) => (e as Error).name === "ThrottledExhaustedError",
+  );
+  // 2 秒台 + 4 秒台 = 約 6.4 秒は待てるが、次の 8 秒台は 12 秒を過ぎるので待たない
+  assert.equal(waits.length, 2);
+  assert.ok(t <= 12_000);
+});
+
+test("Throttled のあとに許可なしが来たら、名前なしで読み直す", async () => {
+  let n = 0;
+  const admin = fakeAdmin((q) => {
+    if (q === "LITE") return { data: { ok: 5 } };
+    return ++n === 1 ? { errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }] } : { errors: [{ message: DENIED }] };
+  });
+  const json = await graphqlWithCustomerFallback(admin, "FULL", "LITE", {}, "x", { sleep: async () => {} });
+  assert.deepEqual(json, { data: { ok: 5 } });
+  assert.deepEqual(admin.calls, ["FULL", "FULL", "LITE"]);
+});

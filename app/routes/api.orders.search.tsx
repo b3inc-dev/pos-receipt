@@ -14,7 +14,7 @@ import {
 import { buildSearchQuery, normalizeLocationIdForQuery } from "../utils/orderSearchQuery";
 import { hasVoucherLikeGatewayHeuristic, matchPaymentMethodMaster } from "../utils/paymentMethodMatch.server";
 import { graphqlWithCustomerFallback } from "../utils/protectedCustomerData";
-import { logGraphqlErrors, ordersApiError } from "../utils/ordersApiError.server";
+import { logGraphqlErrors, ordersApiDeadline, ordersApiError } from "../utils/ordersApiError.server";
 import { isShopifyRefundPending } from "../services/specialRefundOverlayPure.server";
 import {
   pickOrdersRefundedAtLocation,
@@ -113,6 +113,8 @@ function gatewaysFromTransactions(
 
 export async function loader({ request }: LoaderFunctionArgs) {
   try {
+    // 混雑の待ちは、この返事全体（返金の読み足しを含む）で 12 秒ほどで見切る
+    const retry = ordersApiDeadline();
     const authResult = await authenticatePosRequestOrCorsError(request);
     if (authResult instanceof Response) return authResult;
     const { admin, shop, corsJson } = authResult;
@@ -134,7 +136,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
     const variables = { first: limit, after: cursor || null, query: query || null };
     // 保護された顧客データ（名前）の許可が無いアプリでは、名前なしで読み直す
-    const json = await graphqlWithCustomerFallback(admin, ORDERS_SEARCH_QUERY, ORDERS_SEARCH_QUERY_NO_CUSTOMER, variables, shop.shopDomain);
+    const json = await graphqlWithCustomerFallback(admin, ORDERS_SEARCH_QUERY, ORDERS_SEARCH_QUERY_NO_CUSTOMER, variables, shop.shopDomain, retry);
     if (json.errors?.length) {
       logGraphqlErrors("orders/search", json.errors);
       return corsJson(
@@ -174,6 +176,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
             ORDERS_REFUNDED_AT_LOCATION_QUERY_NO_CUSTOMER,
             { first: 50, after, query: refundQuery },
             shop.shopDomain,
+            retry,
           );
           if (r.errors?.length) break;
           found.push(...((r.data?.orders?.nodes ?? []) as Record<string, unknown>[]));

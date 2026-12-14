@@ -40,3 +40,13 @@ test("GraphQL の errors は code だけを残す", () => {
   assert.match(lines[0], /codes=ACCESS_DENIED,OTHER,OTHER/);
   assert.doesNotMatch(lines[0], /secret/);
 });
+
+test("HTTP 429（shopify-api の HttpThrottlingError の形）も 503", () => {
+  class HttpThrottlingError extends Error {
+    response = { code: 429 };
+  }
+  const { result } = quiet(() => ordersApiError(new HttpThrottlingError("Shopify is throttling requests"), "orders/search"));
+  assert.equal(result.status, 503);
+  class HttpMaxRetriesError extends Error {}
+  assert.equal(quiet(() => ordersApiError(new HttpMaxRetriesError("max"), "orders/search")).result.status, 503);
+});

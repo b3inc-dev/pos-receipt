@@ -12,7 +12,7 @@ import {
   serializeOrderDetail,
 } from "../services/orderDetail.server";
 import { graphqlWithCustomerFallback } from "../utils/protectedCustomerData";
-import { logGraphqlErrors, ordersApiError } from "../utils/ordersApiError.server";
+import { logGraphqlErrors, ordersApiDeadline, ordersApiError } from "../utils/ordersApiError.server";
 import { isOrderEligibleForRedoDraft } from "../services/orderRedoDraft.server";
 import { resolveOrderRedoOptions } from "../services/orderRedoCartPlan";
 import { getPaymentMethodVoucherInfo, loadEnabledPaymentMasters } from "../utils/paymentMethod.server";
@@ -25,6 +25,8 @@ import {
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
   try {
+    // 混雑の待ちは、この返事全体で 12 秒ほどで見切る（POS の画面を長く待たせない）
+    const retry = ordersApiDeadline();
     const authResult = await authenticatePosRequestOrCorsError(request);
     if (authResult instanceof Response) return authResult;
     const { admin, shop, corsJson } = authResult;
@@ -38,7 +40,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // 保護された顧客データ（名前・メール）の許可が無いアプリでは、名前なしで読み直す
     const json = await graphqlWithCustomerFallback(admin, ORDER_DETAIL_QUERY, ORDER_DETAIL_QUERY_NO_CUSTOMER_PII, {
       id: gid,
-    }, shop.shopDomain);
+    }, shop.shopDomain, retry);
     if (json.errors?.length) {
       logGraphqlErrors("orders/detail", json.errors);
       return corsJson(
