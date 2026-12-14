@@ -14,6 +14,7 @@ import {
 import { buildSearchQuery, normalizeLocationIdForQuery } from "../utils/orderSearchQuery";
 import { hasVoucherLikeGatewayHeuristic, matchPaymentMethodMaster } from "../utils/paymentMethodMatch.server";
 import { graphqlWithCustomerFallback } from "../utils/protectedCustomerData";
+import { logGraphqlErrors, ordersApiError } from "../utils/ordersApiError.server";
 import { isShopifyRefundPending } from "../services/specialRefundOverlayPure.server";
 import {
   pickOrdersRefundedAtLocation,
@@ -135,6 +136,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     // 保護された顧客データ（名前）の許可が無いアプリでは、名前なしで読み直す
     const json = await graphqlWithCustomerFallback(admin, ORDERS_SEARCH_QUERY, ORDERS_SEARCH_QUERY_NO_CUSTOMER, variables, shop.shopDomain);
     if (json.errors?.length) {
+      logGraphqlErrors("orders/search", json.errors);
       return corsJson(
         { ok: false, error: "GraphQL error", details: json.errors },
         { status: 500, headers: { "Content-Type": "application/json" } },
@@ -324,8 +326,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       { headers: { "Content-Type": "application/json" } },
     );
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Unknown error";
-    return corsErrorJson(request, { ok: false, error: message }, 500);
+    const e = ordersApiError(err, "orders/search");
+    return corsErrorJson(request, e.body, e.status);
   }
 }
 

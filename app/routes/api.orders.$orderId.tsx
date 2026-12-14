@@ -12,6 +12,7 @@ import {
   serializeOrderDetail,
 } from "../services/orderDetail.server";
 import { graphqlWithCustomerFallback } from "../utils/protectedCustomerData";
+import { logGraphqlErrors, ordersApiError } from "../utils/ordersApiError.server";
 import { isOrderEligibleForRedoDraft } from "../services/orderRedoDraft.server";
 import { resolveOrderRedoOptions } from "../services/orderRedoCartPlan";
 import { getPaymentMethodVoucherInfo, loadEnabledPaymentMasters } from "../utils/paymentMethod.server";
@@ -39,6 +40,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       id: gid,
     }, shop.shopDomain);
     if (json.errors?.length) {
+      logGraphqlErrors("orders/detail", json.errors);
       return corsJson(
         { ok: false, error: "GraphQL error", details: json.errors },
         { status: 500 },
@@ -90,8 +92,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       ...resolveOrderRedoOptions(srSettings, eligible),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Unknown error";
-    return corsErrorJson(request, { ok: false, error: message }, 500);
+    const e = ordersApiError(err, "orders/detail");
+    return corsErrorJson(request, e.body, e.status);
   }
 }
 
