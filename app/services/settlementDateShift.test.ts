@@ -15,6 +15,7 @@ import {
 import {
   buildSettlementDateShiftPlan,
   daysBetweenYmd,
+  effectiveConfirmedAt,
   isFutureYmd,
   isYmd,
   orderHasActivityOnDay,
@@ -353,5 +354,30 @@ describe("先の日と再確定の印", () => {
       { locationId: STORE_A, targetDate: DAY_PREV, createdAt: new Date("2026-12-13T06:00:00Z") },
     ];
     assert.deepEqual(pendingReconfirmDates(voided, confirmed, match), [DAY_PREV]);
+  });
+});
+
+describe("数が同じと確かめたら印を消す（#176 見直し P2-2）", () => {
+  it("取り消しのあと「更新」で数が同じと確かめた時刻があれば、印を出さない", () => {
+    const voided = {
+      locationId: STORE_A,
+      fromDate: DAY,
+      toDate: DAY_PREV,
+      status: "voided",
+      createdAt: new Date("2026-12-13T05:00:00Z"),
+      voidedAt: new Date("2026-12-13T05:01:00Z"),
+    };
+    const created = new Date("2026-12-12T11:05:00Z");
+    const checked = new Date("2026-12-13T06:00:00Z");
+    const match = (a: string, b: string) => locationGidMatches(a, b);
+    assert.deepEqual(
+      pendingReconfirmDates(voided, [{ locationId: STORE_A, targetDate: DAY_PREV, createdAt: effectiveConfirmedAt(created, null) }], match),
+      [DAY_PREV],
+    );
+    assert.deepEqual(
+      pendingReconfirmDates(voided, [{ locationId: STORE_A, targetDate: DAY_PREV, createdAt: effectiveConfirmedAt(created, checked) }], match),
+      [],
+    );
+    assert.equal(effectiveConfirmedAt(checked, created), checked);
   });
 });

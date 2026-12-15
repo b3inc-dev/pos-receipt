@@ -161,6 +161,8 @@ export async function action({ request }: ActionFunctionArgs) {
 
       // 集計は 1 回だけにし、その結果で売上サマリーのキャッシュも更新する。
       // 点検は返金処理中（pending）の特殊返金があっても止めずに警告を返す。精算の確定・再確定は止める（D18）。
+      // 比べた時刻は集計を始める前に取る（集計のあいだに入った登録・取り消しで「再確定がまだ」を消さないため）
+      const checkStartedAt = new Date();
       const preview = await buildSettlementPreview(
         admin,
         shop.id,
@@ -175,6 +177,18 @@ export async function action({ request }: ActionFunctionArgs) {
       if (raced && reconfirm) {
         const diff = diffConfirmedVsLive(settlementRowToPreview(raced, ""), preview);
         if (diff.changedFields.length === 0) {
+          // 今の数と確定値が同じだと確かめた時刻を残す（確定値は変えない。打ち直しの日付の「再確定がまだ」を消すため）
+          try {
+            await prisma.settlement.update({
+              where: { id: raced.id },
+              data: { reconfirmCheckedAt: checkStartedAt },
+            });
+          } catch (err) {
+            // 残せなくても精算の結果には影響させない
+            console.warn(
+              `[settlement] reconfirmCheckedAt write failed shop=${shop.id} settlement=${raced.id}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
           return corsJson(
             { ...(await confirmedSettlementBody(raced)), reconfirmed: false },
             { status: 200 },
