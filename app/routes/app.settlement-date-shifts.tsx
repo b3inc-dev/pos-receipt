@@ -19,7 +19,7 @@ import { DateFilter } from "../components/DateFilter";
 import {
   backfillDateShiftMetafields,
   countDateShiftOrdersNotWritten,
-  isDateShiftMetafieldEnabled,
+  getDateShiftMetafieldSetting,
   loadPendingReconfirm,
   registerSettlementDateShifts,
   setDateShiftMetafieldEnabled,
@@ -57,7 +57,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const inhouse = isInhouseMode();
   const metafield = inhouse
     ? {
-        on: await isDateShiftMetafieldEnabled(shop.id),
+        ...(await getDateShiftMetafieldSetting(shop.id)),
         notWritten: await countDateShiftOrdersNotWritten(shop.id),
       }
     : null;
@@ -106,7 +106,7 @@ export async function action({ request }: ActionFunctionArgs) {
   } else if ((intent === "metafield_on" || intent === "metafield_off" || intent === "backfill") && !isInhouseMode()) {
     result = { ok: false, message: "この操作は使えません。" };
   } else if (intent === "metafield_on" || intent === "metafield_off") {
-    await setDateShiftMetafieldEnabled(shop.id, intent === "metafield_on");
+    await setDateShiftMetafieldEnabled(shop.id, intent === "metafield_on", by);
     result = {
       ok: true,
       message: intent === "metafield_on" ? "注文への記録をオンにしました。" : "注文への記録をオフにしました。",
@@ -268,6 +268,11 @@ export default function SettlementDateShiftsPage() {
                   <Text as="p" tone="subdued">
                     オンにすると、登録と取り消しを注文にも書き、ciara-system でも同じ日に数えられるようにします。この画面と精算の数は、オフでも変わりません。
                   </Text>
+                  {metafield.changedAt ? (
+                    <Text as="p" variant="bodySm" tone="subdued">
+                      {`${formatJst(metafield.changedAt)} に ${metafield.changedBy || "管理画面"} が${metafield.on ? "オン" : "オフ"}にしました。`}
+                    </Text>
+                  ) : null}
                   {metafield.on && metafield.notWritten > 0 ? (
                     <Text as="p">まだ注文に書いていない注文が {metafield.notWritten} 件あります。</Text>
                   ) : null}

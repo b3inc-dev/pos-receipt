@@ -490,23 +490,52 @@ export async function syncSettlementDateShiftMetafield(
 // ── 注文への記録のスイッチ（打ち直しの日付だけの専用。初めはオフ） ─────────────────
 export const DATE_SHIFT_SETTINGS_KEY = "settlement_date_shift_settings_v1";
 
+type DateShiftSettings = {
+  writeOrderMetafield?: boolean;
+  /** 最後に切りかえた時刻（ISO）と人（T さんの決定 2026-12-15「だれがいつ切りかえたかを残す」） */
+  changedAt?: string;
+  changedBy?: string;
+};
+
 export async function isDateShiftMetafieldEnabled(
   shopId: string,
 ): Promise<boolean> {
-  const raw = await getAppSetting<{ writeOrderMetafield?: boolean }>(
+  return (await getDateShiftMetafieldSetting(shopId)).on;
+}
+
+/** スイッチの今の値と、最後に切りかえた人・時刻 */
+export async function getDateShiftMetafieldSetting(shopId: string): Promise<{
+  on: boolean;
+  changedAt: string | null;
+  changedBy: string | null;
+}> {
+  const raw = await getAppSetting<DateShiftSettings>(
     shopId,
     DATE_SHIFT_SETTINGS_KEY,
   );
-  return raw?.writeOrderMetafield === true;
+  return {
+    on: raw?.writeOrderMetafield === true,
+    changedAt: typeof raw?.changedAt === "string" ? raw.changedAt : null,
+    changedBy: typeof raw?.changedBy === "string" ? raw.changedBy : null,
+  };
 }
 
 export async function setDateShiftMetafieldEnabled(
   shopId: string,
   on: boolean,
+  by: string,
+  now: Date = new Date(),
 ): Promise<void> {
-  await setAppSetting(shopId, DATE_SHIFT_SETTINGS_KEY, {
+  const value: DateShiftSettings = {
     writeOrderMetafield: on,
-  });
+    changedAt: now.toISOString(),
+    changedBy: by.slice(0, 100),
+  };
+  await setAppSetting(shopId, DATE_SHIFT_SETTINGS_KEY, value);
+  // 前の切りかえも追えるよう、サーバーの記録にも残す（設定に残るのは最後の 1 回）
+  console.info(
+    `[settlement-date-shift] order record switch ${on ? "on" : "off"} shop=${shopId} at=${value.changedAt}`,
+  );
 }
 
 /** まだ注文に書いていない（書けなかった・取り消しのあと書き直していない）登録がある注文の数 */
