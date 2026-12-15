@@ -5,6 +5,11 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { isInhouseMode } from "../utils/planFeatures.server";
+import {
+  MEMBER_CARD_CLEAN_LOCATION,
+  MEMBER_CARD_STRIP_KEYS,
+  shouldRedirectToCleanMemberCard,
+} from "../utils/memberCardProxyRetry";
 
 const LIFF_SDK_URL = "https://static.line-scdn.net/liff/edge/2/sdk.js";
 const JSBARCODE_CDN =
@@ -31,6 +36,7 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
     .replace(/'/g, "\\'")
     .replace(/\n/g, " ");
   const logoJson = JSON.stringify(LOGO_SVG);
+  const stripKeysJson = JSON.stringify(MEMBER_CARD_STRIP_KEYS);
 
   return `<!DOCTYPE html>
 <html lang="ja">
@@ -312,6 +318,7 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
   var API_BASE = '${escapedApiBase}';
   var SHOP = '${escapedShop}';
   var LOGO_SVG = ${logoJson};
+  var STRIP_KEYS = ${stripKeysJson};
 
   var root = document.getElementById('root');
 
@@ -445,11 +452,28 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
     SYSTEM_ERROR: 'システムエラーが発生しました'
   };
 
+  // LIFF の初期化が済んだら、URL に残った LINE の値（と開き直しの印）を消す。
+  // 消さないと、同じ URL を開き直したときに LINE が新しい値を後ろに足して 2 組になり、署名の確かめが 400 になる。
+  function stripLineParams() {
+    try {
+      if (!window.history || typeof window.history.replaceState !== 'function') return;
+      var params = new URLSearchParams(location.search);
+      var changed = false;
+      for (var i = 0; i < STRIP_KEYS.length; i++) {
+        if (params.has(STRIP_KEYS[i])) { params.delete(STRIP_KEYS[i]); changed = true; }
+      }
+      if (!changed) return;
+      var rest = params.toString();
+      window.history.replaceState(window.history.state, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    } catch (e) {}
+  }
+
   function run() {
     if (!liff.isLoggedIn()) {
       liff.login();
       return;
     }
+    stripLineParams();
     var tokenPromise = liff.getIDToken();
     if (tokenPromise && typeof tokenPromise.then === 'function') {
       tokenPromise.then(sendTokenToApi).catch(function() { showError(messages.ID_TOKEN_FAILED); });
@@ -503,8 +527,21 @@ export async function loader({ request }: LoaderFunctionArgs) {
       { status: 404, headers: { "Content-Type": "text/html; charset=utf-8" } }
     );
   }
-  await authenticate.public.appProxy(request);
   const url = new URL(request.url);
+  try {
+    await authenticate.public.appProxy(request);
+  } catch (e) {
+    // 署名が合わない 400 のうち、LINE の値が 2 組重なった形だけ、きれいな URL に 1 回だけ開き直させる。
+    // 署名の確かめそのものは弱めない（開き直した先でも、もう一度確かめる）。記録に URL の値は出さない。
+    if (e instanceof Response && e.status === 400 && shouldRedirectToCleanMemberCard(url)) {
+      console.info("[member-card] 署名が合わない URL（値が重なっている）なので、きれいな URL に開き直させます");
+      return new Response(null, {
+        status: 302,
+        headers: { Location: MEMBER_CARD_CLEAN_LOCATION, "Cache-Control": "no-store" },
+      });
+    }
+    throw e;
+  }
   const shop = url.searchParams.get("shop") ?? "";
   const liffId = process.env.LIFF_ID?.trim() ?? "";
   const apiBase = (process.env.SHOPIFY_APP_URL?.trim() ?? "").replace(/\/$/, "");
