@@ -106,7 +106,7 @@ export async function action({ request }: ActionFunctionArgs) {
   } else if ((intent === "metafield_on" || intent === "metafield_off" || intent === "backfill") && !isInhouseMode()) {
     result = { ok: false, message: "この操作は使えません。" };
   } else if (intent === "metafield_on" || intent === "metafield_off") {
-    await setDateShiftMetafieldEnabled(shop.id, intent === "metafield_on", by);
+    await setDateShiftMetafieldEnabled(shop.id, intent === "metafield_on");
     result = {
       ok: true,
       message: intent === "metafield_on" ? "注文への記録をオンにしました。" : "注文への記録をオフにしました。",
@@ -270,7 +270,7 @@ export default function SettlementDateShiftsPage() {
                   </Text>
                   {metafield.changedAt ? (
                     <Text as="p" variant="bodySm" tone="subdued">
-                      {`${formatJst(metafield.changedAt)} に ${metafield.changedBy || "管理画面"} が${metafield.on ? "オン" : "オフ"}にしました。`}
+                      {`${formatJst(metafield.changedAt)}に${metafield.on ? "オン" : "オフ"}にしました。`}
                     </Text>
                   ) : null}
                   {metafield.on && metafield.notWritten > 0 ? (

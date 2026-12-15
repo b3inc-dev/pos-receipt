@@ -154,18 +154,18 @@ test("書いたあと中身が変わっていたら（同時の取り消し）�
   }
 });
 
-test("スイッチを切りかえると、だれ・いつを一緒に残す（T さんの決定 2026-12-15）", async () => {
+test("スイッチを切りかえると、いつ切りかえたかを一緒に残す（T さんの決定 2026-12-15）", async () => {
   savedSetting = null;
-  assert.deepEqual(await getDateShiftMetafieldSetting(SHOP_ID), { on: switchOn, changedAt: null, changedBy: null });
-  await setDateShiftMetafieldEnabled(SHOP_ID, true, "山田 花子", new Date("2026-12-15T06:40:00Z"));
+  assert.deepEqual(await getDateShiftMetafieldSetting(SHOP_ID), { on: switchOn, changedAt: null });
+  await setDateShiftMetafieldEnabled(SHOP_ID, true, new Date("2026-12-15T06:40:00Z"));
   assert.deepEqual(await getDateShiftMetafieldSetting(SHOP_ID), {
     on: true,
     changedAt: "2026-12-15T06:40:00.000Z",
-    changedBy: "山田 花子",
   });
-  await setDateShiftMetafieldEnabled(SHOP_ID, false, "管理画面", new Date("2026-12-15T07:00:00Z"));
+  await setDateShiftMetafieldEnabled(SHOP_ID, false, new Date("2026-12-15T07:00:00Z"));
   const after = await getDateShiftMetafieldSetting(SHOP_ID);
   assert.equal(after.on, false);
-  assert.equal(after.changedBy, "管理画面");
+  assert.equal(after.changedAt, "2026-12-15T07:00:00.000Z");
+  assert.equal(Object.hasOwn(JSON.parse(savedSetting!), "changedBy"), false);
   savedSetting = null;
 });
