@@ -6,7 +6,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { isInhouseMode } from "../utils/planFeatures.server";
 import {
-  MEMBER_CARD_CLEAN_LOCATION,
+  memberCardCleanLocation,
   MEMBER_CARD_STRIP_KEYS,
   shouldRedirectToCleanMemberCard,
 } from "../utils/memberCardProxyRetry";
@@ -454,23 +454,35 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
 
   // LIFF の初期化が済んだら、URL に残った LINE の値（と開き直しの印）を消す。
   // 消さないと、同じ URL を開き直したときに LINE が新しい値を後ろに足して 2 組になり、署名の確かめが 400 になる。
+  // 値を消した URL（道＋残りの値＋#）。消すものが無ければ null
+  function cleanedUrl() {
+    var params = new URLSearchParams(location.search);
+    var changed = false;
+    for (var i = 0; i < STRIP_KEYS.length; i++) {
+      if (params.has(STRIP_KEYS[i])) { params.delete(STRIP_KEYS[i]); changed = true; }
+    }
+    if (!changed) return null;
+    var rest = params.toString();
+    return location.pathname + (rest ? '?' + rest : '') + location.hash;
+  }
   function stripLineParams() {
     try {
       if (!window.history || typeof window.history.replaceState !== 'function') return;
-      var params = new URLSearchParams(location.search);
-      var changed = false;
-      for (var i = 0; i < STRIP_KEYS.length; i++) {
-        if (params.has(STRIP_KEYS[i])) { params.delete(STRIP_KEYS[i]); changed = true; }
-      }
-      if (!changed) return;
-      var rest = params.toString();
-      window.history.replaceState(window.history.state, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+      var u = cleanedUrl();
+      if (u) window.history.replaceState(window.history.state, '', u);
     } catch (e) {}
   }
 
   function run() {
     if (!liff.isLoggedIn()) {
-      liff.login();
+      // 戻り先は値を消した URL にする（残った値に LINE が新しい値を足して 2 組になるのを防ぐ）
+      var cleanPath = null;
+      try { cleanPath = cleanedUrl(); } catch (e) {}
+      if (cleanPath) {
+        liff.login({ redirectUri: location.origin + cleanPath });
+      } else {
+        liff.login();
+      }
       return;
     }
     stripLineParams();
@@ -509,6 +521,8 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
   }
 
   liff.init({ liffId: LIFF_ID }).then(run).catch(function(err) {
+    // 初期化に失敗しても、残った値と印は消す（同じ URL を開き直したときに重ならないように）
+    stripLineParams();
     var detail = isDebug && err && err.message
       ? 'ページURL: ' + location.href + ' / LIFF ID: ' + LIFF_ID + ' / エラー: ' + err.message
       : (isDebug ? 'ページURL: ' + location.href + ' / LIFF ID: ' + LIFF_ID : null);
@@ -537,7 +551,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       console.info("[member-card] 署名が合わない URL（値が重なっている）なので、きれいな URL に開き直させます");
       return new Response(null, {
         status: 302,
-        headers: { Location: MEMBER_CARD_CLEAN_LOCATION, "Cache-Control": "no-store" },
+        headers: { Location: memberCardCleanLocation(), "Cache-Control": "no-store" },
       });
     }
     throw e;
