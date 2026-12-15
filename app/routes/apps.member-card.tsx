@@ -454,7 +454,7 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
 
   // LIFF の初期化が済んだら、URL に残った LINE の値（と開き直しの印）を消す。
   // 消さないと、同じ URL を開き直したときに LINE が新しい値を後ろに足して 2 組になり、署名の確かめが 400 になる。
-  // 値を消した URL（道＋残りの値＋#）。消すものが無ければ null
+  // 値を消した URL（道＋残りの値。# は落とす）。消すものが無ければ null
   function cleanedUrl() {
     var params = new URLSearchParams(location.search);
     var changed = false;
@@ -463,7 +463,7 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
     }
     if (!changed) return null;
     var rest = params.toString();
-    return location.pathname + (rest ? '?' + rest : '') + location.hash;
+    return location.pathname + (rest ? '?' + rest : '');
   }
   function stripLineParams() {
     try {
@@ -475,14 +475,10 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
 
   function run() {
     if (!liff.isLoggedIn()) {
-      // 戻り先は値を消した URL にする（残った値に LINE が新しい値を足して 2 組になるのを防ぐ）
-      var cleanPath = null;
-      try { cleanPath = cleanedUrl(); } catch (e) {}
-      if (cleanPath) {
-        liff.login({ redirectUri: location.origin + cleanPath });
-      } else {
-        liff.login();
-      }
+      // ログインの前に、残った値を URL から消す（LINE が新しい値を足して 2 組になるのを防ぐ）。
+      // liff.login() は戻り先を書かないので、今の URL（今も LINE が受けている道から LINE の値を消しただけ）に戻る。
+      stripLineParams();
+      liff.login();
       return;
     }
     stripLineParams();

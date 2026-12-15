@@ -65,9 +65,10 @@ test("署名が正しければ、値が重なっていても今までどおり�
   const html = await res.text();
   assert.match(html, /<title>会員証<\/title>/);
   assert.match(html, /var STRIP_KEYS = \[/);
-  // 初期化の失敗のときも掃除する・ログインの戻り先は値を消した URL
+  // 初期化の失敗のときも掃除する・ログインの前にも掃除し、戻り先は書かない
   assert.match(html, /\.catch\(function\(err\) \{\n    \/\/[^\n]*\n    stripLineParams\(\);/);
-  assert.match(html, /liff\.login\(\{ redirectUri: location\.origin \+ cleanPath \}\)/);
+  assert.match(html, /stripLineParams\(\);\n      liff\.login\(\);/);
+  assert.doesNotMatch(html, /redirectUri:/);
   // ページの中のスクリプトが文法として正しい（動かさずに読むだけ）
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.equal(scripts.length, 1);
