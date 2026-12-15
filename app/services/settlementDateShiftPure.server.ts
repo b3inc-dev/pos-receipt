@@ -240,11 +240,18 @@ export function isFutureYmd(ymd: string, todayYmd: string): boolean {
   return ymd > todayYmd;
 }
 
+/** 確定値を確かめた時刻: 行ができた時刻と、「更新」・再確定で数が同じと確かめた時刻の新しいほう */
+export function effectiveConfirmedAt(createdAt: Date, reconfirmCheckedAt?: Date | null): Date {
+  return reconfirmCheckedAt && reconfirmCheckedAt.getTime() > createdAt.getTime()
+    ? reconfirmCheckedAt
+    : createdAt;
+}
+
 export type ConfirmedSettlementStamp = {
   /** 精算の行のロケーション（GID でも数字だけでもよい） */
   locationId: string;
   targetDate: string;
-  /** 確定（再確定）した時刻 = 精算の行ができた時刻 */
+  /** 確定（再確定）した時刻 = 精算の行ができた時刻。「更新」で数が同じと確かめた時刻のほうが新しければその時刻 */
   createdAt: Date;
 };
 
@@ -252,7 +259,7 @@ export type ConfirmedSettlementStamp = {
  * 登録（または取り消し）のあとにまだ再確定していない日。
  * その日・その店で確定済みの精算がいちばん新しくても登録・取り消しより前なら、確定値は古い数のまま。
  * 確定済みの精算が無い日は、ふつうに精算すれば今の数になるので入れない。
- * 再確定で数が変わらなかったときは行が新しくならないため、印は残る（画面で「数が同じならそのままでよい」と案内する）。
+ * 再確定で数が変わらなかったときは行が新しくならないので、「更新」・再確定で数が同じと確かめた時刻（reconfirmCheckedAt）を渡す。
  */
 export function pendingReconfirmDates(
   row: {

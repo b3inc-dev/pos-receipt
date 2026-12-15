@@ -105,6 +105,8 @@ export async function action({ request }: ActionFunctionArgs) {
     );
     if (confirmed) {
       const confirmedPreview = settlementRowToPreview(confirmed, String(locationName ?? ""));
+      // 比べた時刻は集計を始める前に取る（集計のあいだに入った登録・取り消しで印を消さないため）
+      const checkStartedAt = new Date();
       const livePreview = await buildSettlementPreview(
         admin,
         shop.id,
@@ -124,6 +126,20 @@ export async function action({ request }: ActionFunctionArgs) {
         // キャッシュ更新失敗は精算結果に影響させない
       }
       const diff = diffConfirmedVsLive(confirmedPreview, livePreview);
+      if (diff.changedFields.length === 0) {
+        // 今の数と確定値が同じだと確かめた時刻を残す（数は変えない。打ち直しの日付の「再確定がまだ」を消すため）
+        try {
+          await prisma.settlement.update({
+            where: { id: confirmed.id },
+            data: { reconfirmCheckedAt: checkStartedAt },
+          });
+        } catch (err) {
+          // 残せなくても精算の結果には影響させない
+          console.warn(
+            `[settlement] reconfirmCheckedAt write failed shop=${shop.id} settlement=${confirmed.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
       return corsJson({
         ok: true,
         confirmed: true,

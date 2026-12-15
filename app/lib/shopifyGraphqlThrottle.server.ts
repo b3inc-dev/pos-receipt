@@ -54,19 +54,29 @@ function jitterMs(maxJitter: number): number {
   return Math.floor(Math.random() * maxJitter);
 }
 
+export type GraphqlRetryOptions = {
+  sleep?: (ms: number) => Promise<void>;
+  deadlineAt?: number;
+  now?: () => number;
+};
+
 /**
  * admin.graphql を実行し、Throttled 時は指数バックオフでリトライする。
  * レスポンス JSON の errors に THROTTLED が含まれる場合もリトライ対象。
  * retry.sleep は待ち方を差し替えるとき（試験用）。書かなければ本当に待つ。
+ * retry.deadlineAt（ミリ秒の時刻）を書くと、次に待つとその時刻を過ぎるときは待たずに
+ * ThrottledExhaustedError を投げる（POS の画面で長く待たせないため。書かなければ今までどおり 5 回まで）。
+ * retry.now は時刻の取り方を差し替えるとき（試験用）。
  */
 export async function adminGraphqlWithRetry<TJson = unknown>(
   admin: AdminGraphqlClient,
   query: string,
   options?: object,
   context?: string,
-  retry: { sleep?: (ms: number) => Promise<void> } = {},
+  retry: GraphqlRetryOptions = {},
 ): Promise<TJson> {
   const wait = retry.sleep ?? sleep;
+  const now = retry.now ?? Date.now;
   for (let attempt = 1; attempt <= MAX_THROTTLE_RETRIES; attempt++) {
     try {
       const response = await admin.graphql(query, options);
@@ -89,6 +99,16 @@ export async function adminGraphqlWithRetry<TJson = unknown>(
       }
       const baseMs = THROTTLE_BACKOFF_MS * Math.pow(2, attempt - 1);
       const waitMs = baseMs + jitterMs(400);
+      if (retry.deadlineAt != null && now() + waitMs > retry.deadlineAt) {
+        console.warn(
+          "[shopify-graphql]",
+          context ?? "query",
+          "Throttled, gave up at deadline after",
+          attempt,
+          "tries",
+        );
+        throw new ThrottledExhaustedError();
+      }
       console.info(
         "[shopify-graphql]",
         context ?? "query",

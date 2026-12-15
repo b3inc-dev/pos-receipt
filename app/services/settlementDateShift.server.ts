@@ -34,6 +34,7 @@ import {
 import { loadRefundAggregationContext } from "./refundAggregation.server";
 import { fetchSettlementOrdersByIds } from "./settlementEngine.server";
 import {
+  effectiveConfirmedAt,
   pendingReconfirmDates,
   refundsLostAtRetailLocation,
 } from "./settlementDateShiftPure.server";
@@ -671,11 +672,23 @@ export async function loadPendingReconfirm(
       targetDate: { in: dates },
       status: { in: ["completed", "printed"] },
     },
-    select: { locationId: true, targetDate: true, createdAt: true, periodLabel: true },
+    select: {
+      locationId: true,
+      targetDate: true,
+      createdAt: true,
+      reconfirmCheckedAt: true,
+      periodLabel: true,
+    },
   });
+  // 「更新」・再確定で数が変わっていないと確かめた時刻も、確定し直したのと同じに扱う
+  // （数が同じだと再確定で行が新しくならないため。#176 見直し P2-2）
   const confirmed = settlements
     .filter((s) => !s.periodLabel?.startsWith("点検_"))
-    .map((s) => ({ locationId: s.locationId, targetDate: s.targetDate, createdAt: s.createdAt }));
+    .map((s) => ({
+      locationId: s.locationId,
+      targetDate: s.targetDate,
+      createdAt: effectiveConfirmedAt(s.createdAt, s.reconfirmCheckedAt),
+    }));
   for (const r of rows) {
     const pending = pendingReconfirmDates(r, confirmed, (a, b) => locationGidMatches(a, b));
     if (pending.length > 0) out.set(r.id, pending);

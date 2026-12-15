@@ -47,3 +47,50 @@ test("許可があればそのまま 1 回で読む", async () => {
   await graphqlWithCustomerFallback(admin, "FULL", "LITE", {});
   assert.deepEqual(admin.calls, ["FULL"]);
 });
+
+test("Throttled は待って読み直す（errors で返る形）", async () => {
+  let n = 0;
+  const admin = fakeAdmin(() => (++n < 3 ? { errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }] } : { data: { ok: 4 } }));
+  const waits: number[] = [];
+  const json = await graphqlWithCustomerFallback(admin, "FULL", "LITE", {}, "x", { sleep: async (ms) => { waits.push(ms); } });
+  assert.deepEqual(json, { data: { ok: 4 } });
+  assert.deepEqual(admin.calls, ["FULL", "FULL", "FULL"]);
+  assert.equal(waits.length, 2);
+});
+
+test("Throttled を使い切ったら ThrottledExhaustedError を投げる（読み直しの問い合わせには行かない）", async () => {
+  const admin = fakeAdmin(() => new Error("Throttled"));
+  await assert.rejects(
+    graphqlWithCustomerFallback(admin, "FULL", "LITE", {}, "x", { sleep: async () => {} }),
+    (e: unknown) => (e as Error).name === "ThrottledExhaustedError",
+  );
+  assert.equal(admin.calls.filter((q) => q === "LITE").length, 0);
+});
+
+test("見切る時刻を過ぎる待ちはしない（POS の画面）", async () => {
+  let t = 0;
+  const admin = fakeAdmin(() => new Error("Throttled"));
+  const waits: number[] = [];
+  await assert.rejects(
+    graphqlWithCustomerFallback(admin, "FULL", "LITE", {}, "x", {
+      now: () => t,
+      deadlineAt: 12_000,
+      sleep: async (ms) => { waits.push(ms); t += ms; },
+    }),
+    (e: unknown) => (e as Error).name === "ThrottledExhaustedError",
+  );
+  // 2 秒台 + 4 秒台 = 約 6.4 秒は待てるが、次の 8 秒台は 12 秒を過ぎるので待たない
+  assert.equal(waits.length, 2);
+  assert.ok(t <= 12_000);
+});
+
+test("Throttled のあとに許可なしが来たら、名前なしで読み直す", async () => {
+  let n = 0;
+  const admin = fakeAdmin((q) => {
+    if (q === "LITE") return { data: { ok: 5 } };
+    return ++n === 1 ? { errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }] } : { errors: [{ message: DENIED }] };
+  });
+  const json = await graphqlWithCustomerFallback(admin, "FULL", "LITE", {}, "x", { sleep: async () => {} });
+  assert.deepEqual(json, { data: { ok: 5 } });
+  assert.deepEqual(admin.calls, ["FULL", "FULL", "LITE"]);
+});

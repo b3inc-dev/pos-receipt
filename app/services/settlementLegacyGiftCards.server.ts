@@ -216,11 +216,82 @@ async function fetchGiftCardsPage(
     json = await adminGraphqlWithRetry<unknown>(admin, query, { variables }, context);
   } catch (err) {
     if (err instanceof ThrottledExhaustedError || isThrottledError(err)) throw err;
-    const name = err instanceof Error ? err.name : typeof err;
-    console.warn("[settlement-upstream]", context, "exception", name);
+    console.warn("[settlement-upstream]", context, "exception", describeShopifyErrorKind(err));
     return "graphql-error";
   }
   return classifyGiftCardsPage(json);
+}
+
+/**
+ * 例外から「Shopify の返事の種類」だけを取り出して、ログ用の短い文にする。
+ * HTTP の番号（403・502 など）と GraphQL のエラーの code（ACCESS_DENIED・INTERNAL_SERVER_ERROR など）だけを出し、
+ * エラーの文・応答の中身・注文やお客様の情報は出さない。
+ * 例: `name=GraphqlQueryError http=200 graphql=ACCESS_DENIED` / `name=HttpResponseError http=403` / `name=TypeError`
+ * ログのための処理なので、途中で何が起きても投げずに `unknown` を返す（精算のもとの流れを変えない）。
+ */
+export function describeShopifyErrorKind(err: unknown): string {
+  try {
+    return describeShopifyErrorKindUnsafe(err);
+  } catch {
+    return "unknown";
+  }
+}
+
+function describeShopifyErrorKindUnsafe(err: unknown): string {
+  const parts: string[] = [];
+  const name =
+    err instanceof Error
+      ? (err.constructor?.name && err.constructor.name !== "Error" ? err.constructor.name : err.name)
+      : typeof err;
+  parts.push(`name=${safeToken(name)}`);
+  if (!err || typeof err !== "object") return parts.join(" ");
+
+  const e = err as Record<string, unknown>;
+  const response = asRecord(e.response);
+  const httpCandidates = [
+    response?.code,
+    response?.status,
+    response?.statusCode,
+    response?.networkStatusCode,
+    e.networkStatusCode,
+    e.statusCode,
+    e.status,
+  ];
+  const http = httpCandidates.find((v) => typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599);
+  if (typeof http === "number") parts.push(`http=${http}`);
+
+  const codes = new Set<string>();
+  const collect = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list.slice(0, 10)) {
+      const code = asRecord(asRecord(item)?.extensions)?.code;
+      if (typeof code === "string" && code) codes.add(/^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : "OTHER");
+    }
+  };
+  const body = asRecord(e.body);
+  const bodyErrors = asRecord(body?.errors);
+  const responseBody = asRecord(response?.body);
+  const responseErrors = asRecord(response?.errors);
+  collect(body?.errors);
+  // @shopify/shopify-api の GraphqlQueryError: response は fetch の Response（status 200）、code は body.errors.graphQLErrors にある
+  collect(bodyErrors?.graphQLErrors);
+  collect(response?.errors);
+  collect(responseErrors?.graphQLErrors);
+  collect(response?.graphQLErrors);
+  collect(responseBody?.errors);
+  collect(e.graphQLErrors);
+  if (codes.size > 0) parts.push(`graphql=${[...codes].join(",")}`);
+
+  return parts.join(" ");
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+}
+
+/** ログに出す名前・code を英数字と _ だけ・40 文字までにする（中身が混ざらないように）。 */
+function safeToken(v: string): string {
+  return String(v).replace(/[^A-Za-z0-9_]/g, "").slice(0, 40) || "unknown";
 }
 
 function failLegacyGiftCards(context: string, reason: string): never {
