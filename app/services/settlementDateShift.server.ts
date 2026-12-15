@@ -365,9 +365,14 @@ export async function voidSettlementDateShift(
     shopId,
     row.orderId,
   );
+  // オフのあいだの取り消し: 前に注文へ書いてあれば、注文には「有効」のまま残る
+  const staleOnOrder =
+    written === null && row.metafieldSyncedAt != null
+      ? " 注文への記録がオフのため、注文には「有効」のまま残っています。オンに戻して「まだ書いていない注文を書く」を押すと直ります。"
+      : "";
   return {
     ok: true,
-    message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。${metafieldWarning(written === false ? [row.orderName ?? "注文"] : [])}`,
+    message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。${metafieldWarning(written === false ? [row.orderName ?? "注文"] : [])}${staleOnOrder}`,
     ...refreshed,
   };
 }

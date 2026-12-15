@@ -288,7 +288,7 @@ export default function SettlementDateShiftsPage() {
                           trigger="secondary"
                           label="オフにする"
                           heading="注文への記録をオフにしますか"
-                          message="これからの登録と取り消しを注文に書かなくなります。もう書いた分はそのまま残ります。"
+                          message="これからの登録と取り消しを注文に書かなくなります。もう書いた分はそのまま残ります。オフのあいだに取り消した登録は、注文には「有効」のまま残り、ciara-system ではその日に数え続けます。オンに戻して「まだ書いていない注文を書く」を押すと直ります。"
                           confirmLabel="オフにする"
                           fields={{ intent: "metafield_off" }}
                         />
