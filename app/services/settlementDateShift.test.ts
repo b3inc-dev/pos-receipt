@@ -21,6 +21,7 @@ import {
   orderHasActivityOnDay,
   pendingReconfirmDates,
   orderHasOtherLocationActivityOnDay,
+  buildDateShiftMetafieldDoc,
   refundsLostAtRetailLocation,
   type SettlementDateShiftRow,
 } from "./settlementDateShiftPure.server";
@@ -238,6 +239,24 @@ describe("打ち直しを元の日に数える", () => {
     assert.equal(orderHasOtherLocationActivityOnDay(atB, jstDay(DAY_PREV), same), false);
     const atA = order("7", 1000, [{ ...refundTx("a2", "cash", 1000, AT_DAY), location: { id: STORE_A } }]);
     assert.equal(orderHasOtherLocationActivityOnDay(atA, jstDay(DAY), same), false);
+  });
+
+  it("注文の記録（pos.settlement_date_shifts）は登録した順に、取り消しも残して書く", () => {
+    const doc = buildDateShiftMetafieldDoc(
+      [
+        { id: "b", fromDate: DAY, toDate: DAY_PREV, locationId: STORE_A, status: "active", createdAt: new Date("2026-12-13T04:00:00Z"), voidedAt: null },
+        { id: "a", fromDate: DAY, toDate: "2026-12-11", locationId: STORE_A, status: "voided", createdAt: new Date("2026-12-13T03:00:00Z"), voidedAt: new Date("2026-12-13T03:30:00Z") },
+      ],
+      new Date("2026-12-13T05:00:00Z"),
+    );
+    assert.equal(doc.version, 1);
+    assert.equal(doc.updatedAt, "2026-12-13T05:00:00.000Z");
+    assert.deepEqual(doc.entries.map((e) => [e.id, e.status, e.toDate]), [
+      ["a", "voided", "2026-12-11"],
+      ["b", "active", DAY_PREV],
+    ]);
+    assert.equal(doc.entries[0].voidedAt, "2026-12-13T03:30:00.000Z");
+    assert.equal(doc.entries[1].voidedAt, null);
   });
 
   describe("その日の返金が販売ロケーションの精算で数えられるか（登録の確かめ）", () => {

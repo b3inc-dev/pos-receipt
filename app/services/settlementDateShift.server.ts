@@ -21,6 +21,16 @@ import {
   orderHasOtherLocationActivityOnDay,
 } from "./settlementDateShiftPure.server";
 import { locationGidMatches } from "./refundAggregationPure.server";
+import {
+  adminGraphqlWithRetry,
+  type AdminGraphqlClient,
+} from "../lib/shopifyGraphqlThrottle.server";
+import { getAppSetting, setAppSetting } from "../utils/appSettings.server";
+import {
+  buildDateShiftMetafieldDoc,
+  DATE_SHIFT_METAFIELD_KEY,
+  DATE_SHIFT_METAFIELD_NAMESPACE,
+} from "./settlementDateShiftPure.server";
 import { loadRefundAggregationContext } from "./refundAggregation.server";
 import { fetchSettlementOrdersByIds } from "./settlementEngine.server";
 import {
@@ -300,15 +310,21 @@ export async function registerSettlementDateShifts(
   }
   if (duplicate) return { ok: false, message: duplicate };
 
+  // 精算・売上サマリーの数を先に直す（注文への記録は混むと時間がかかるので、そのあとに書く）
   const refreshed = await refreshAndFindConfirmed(
     admin,
     shopId,
     found.map((o) => o.retailLocation!.id),
     [fromDate, toDate],
   );
+  const failedWrites: string[] = [];
+  for (const o of found) {
+    if ((await syncSettlementDateShiftMetafield(admin, shopId, o.id)) === false)
+      failedWrites.push(o.name);
+  }
   return {
     ok: true,
-    message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引を ${toDate} に数えるよう登録しました。`,
+    message: `${found.map((o) => o.name).join("・")} の ${fromDate} の取引を ${toDate} に数えるよう登録しました。${metafieldWarning(failedWrites)}`,
     ...refreshed,
   };
 }
@@ -331,7 +347,13 @@ export async function voidSettlementDateShift(
     return { ok: false, message: "この登録はもう取り消してあります。" };
   await prisma.settlementDateShift.update({
     where: { id: row.id },
-    data: { status: "voided", voidedAt: new Date(), voidedBy: by },
+    // 取り消しのあと注文に書き直すまでは「まだ書いていない」にする
+    data: {
+      status: "voided",
+      voidedAt: new Date(),
+      voidedBy: by,
+      metafieldSyncedAt: null,
+    },
   });
   const refreshed = await refreshAndFindConfirmed(
     admin,
@@ -339,11 +361,255 @@ export async function voidSettlementDateShift(
     [row.locationId],
     [row.fromDate, row.toDate],
   );
+  const written = await syncSettlementDateShiftMetafield(
+    admin,
+    shopId,
+    row.orderId,
+  );
+  // オフのあいだの取り消し: 前に注文へ書いてあれば、注文には「有効」のまま残る
+  const staleOnOrder =
+    written === null && row.metafieldSyncedAt != null
+      ? " 注文への記録がオフのため、注文には「有効」のまま残っています。オンに戻して「まだ書いていない注文を書く」を押すと直ります。"
+      : "";
   return {
     ok: true,
-    message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。`,
+    message: `${row.orderName ?? "注文"} の登録を取り消しました。${row.fromDate} の取引は ${row.fromDate} に数えます。${metafieldWarning(written === false ? [row.orderName ?? "注文"] : [])}${staleOnOrder}`,
     ...refreshed,
   };
+}
+
+const DATE_SHIFT_METAFIELDS_SET = `#graphql
+  mutation SettlementDateShiftSet($metafields: [MetafieldsSetInput!]!) {
+    metafieldsSet(metafields: $metafields) {
+      metafields { key namespace }
+      userErrors { field message code }
+    }
+  }
+`;
+
+const DATE_SHIFT_SYNC_MAX_ATTEMPTS = 3;
+
+async function writeDateShiftDoc(
+  admin: AdminClient,
+  orderId: string,
+  doc: ReturnType<typeof buildDateShiftMetafieldDoc>,
+): Promise<void> {
+  const json = await adminGraphqlWithRetry<{
+    errors?: { message: string }[];
+    data?: { metafieldsSet?: { userErrors?: { message: string }[] } };
+  }>(
+    admin as unknown as AdminGraphqlClient,
+    DATE_SHIFT_METAFIELDS_SET,
+    {
+      variables: {
+        metafields: [
+          {
+            ownerId: orderId,
+            namespace: DATE_SHIFT_METAFIELD_NAMESPACE,
+            key: DATE_SHIFT_METAFIELD_KEY,
+            type: "json",
+            value: JSON.stringify(doc),
+          },
+        ],
+      },
+    },
+    "settlementDateShiftSet",
+  );
+  const errs = [
+    ...(json.errors ?? []).map((e) => e.message),
+    ...(json.data?.metafieldsSet?.userErrors ?? []).map((e) => e.message),
+  ];
+  if (errs.length > 0) throw new Error(errs.join("; "));
+}
+
+/**
+ * 注文メタフィールド pos.settlement_date_shifts を、その注文の登録（有効・取り消し済みの全部）から書き直す。
+ * ほかのシステム（ciara-system など）が同じ日に数えるため。仕様は docs/SETTLEMENT_DATE_SHIFT_METAFIELD.md。
+ * 特殊返金設定「注文への記録」がオンの店だけ書く（オフは null）。失敗しても登録は取り消さず false を返す。
+ */
+export async function syncSettlementDateShiftMetafield(
+  admin: AdminClient,
+  shopId: string,
+  orderId: string,
+): Promise<boolean | null> {
+  const orderWhere = { shopId, orderId };
+  try {
+    if (!(await isDateShiftMetafieldEnabled(shopId))) return null;
+    const loadDoc = async () =>
+      buildDateShiftMetafieldDoc(
+        await prisma.settlementDateShift.findMany({
+          where: { shopId, orderId },
+          select: {
+            id: true,
+            fromDate: true,
+            toDate: true,
+            locationId: true,
+            status: true,
+            createdAt: true,
+            voidedAt: true,
+          },
+        }),
+      );
+    // 同じ注文の登録と取り消しが同時に走ると、先に読んだ側の古い中身があとから書かれることがある。
+    // 書いたあと DB から作り直して比べ、変わっていれば書き直す（pos.adjustments と同じやり方）
+    let doc = await loadDoc();
+    for (let attempt = 1; ; attempt++) {
+      await writeDateShiftDoc(admin, orderId, doc);
+      const after = await loadDoc();
+      if (JSON.stringify(after.entries) === JSON.stringify(doc.entries)) break;
+      if (attempt >= DATE_SHIFT_SYNC_MAX_ATTEMPTS)
+        throw new Error(
+          "同じ注文への登録が続いたため、注文の記録を最新にできませんでした",
+        );
+      doc = after;
+    }
+    await prisma.settlementDateShift.updateMany({
+      where: orderWhere,
+      data: { metafieldSyncedAt: new Date(), metafieldSyncError: null },
+    });
+    return true;
+  } catch (err) {
+    const message = (err instanceof Error ? err.message : String(err)).slice(
+      0,
+      500,
+    );
+    console.warn(
+      `[settlement-date-shift] metafield write failed shop=${shopId} order=${orderId}: ${message}`,
+    );
+    try {
+      await prisma.settlementDateShift.updateMany({
+        where: orderWhere,
+        data: { metafieldSyncedAt: null, metafieldSyncError: message },
+      });
+    } catch {
+      // 記録に失敗しても登録は取り消さない
+    }
+    return false;
+  }
+}
+
+// ── 注文への記録のスイッチ（打ち直しの日付だけの専用。初めはオフ） ─────────────────
+export const DATE_SHIFT_SETTINGS_KEY = "settlement_date_shift_settings_v1";
+
+type DateShiftSettings = {
+  writeOrderMetafield?: boolean;
+  /** 最後に切りかえた時刻（ISO）。だれかは offline セッションでは取れないので残さない（T さんの決定 2026-12-15 17:51） */
+  changedAt?: string;
+};
+
+export async function isDateShiftMetafieldEnabled(
+  shopId: string,
+): Promise<boolean> {
+  return (await getDateShiftMetafieldSetting(shopId)).on;
+}
+
+/** スイッチの今の値と、最後に切りかえた時刻 */
+export async function getDateShiftMetafieldSetting(shopId: string): Promise<{
+  on: boolean;
+  changedAt: string | null;
+}> {
+  const raw = await getAppSetting<DateShiftSettings>(
+    shopId,
+    DATE_SHIFT_SETTINGS_KEY,
+  );
+  return {
+    on: raw?.writeOrderMetafield === true,
+    changedAt: typeof raw?.changedAt === "string" ? raw.changedAt : null,
+  };
+}
+
+export async function setDateShiftMetafieldEnabled(
+  shopId: string,
+  on: boolean,
+  now: Date = new Date(),
+): Promise<void> {
+  const value: DateShiftSettings = {
+    writeOrderMetafield: on,
+    changedAt: now.toISOString(),
+  };
+  await setAppSetting(shopId, DATE_SHIFT_SETTINGS_KEY, value);
+  // 前の切りかえも追えるよう、サーバーの記録にも残す（設定に残るのは最後の 1 回）
+  console.info(
+    `[settlement-date-shift] order record switch ${on ? "on" : "off"} shop=${shopId} at=${value.changedAt}`,
+  );
+}
+
+/** まだ注文に書いていない（書けなかった・取り消しのあと書き直していない）登録がある注文の数 */
+export async function countDateShiftOrdersNotWritten(
+  shopId: string,
+): Promise<number> {
+  const rows = await prisma.settlementDateShift.findMany({
+    where: {
+      shopId,
+      OR: [{ metafieldSyncedAt: null }, { metafieldSyncError: { not: null } }],
+    },
+    select: { orderId: true },
+    distinct: ["orderId"],
+  });
+  return rows.length;
+}
+
+/** 1 回に書く注文の数（Shopify の混雑を避ける） */
+const BACKFILL_BATCH = 20;
+
+/**
+ * まだ注文に書いていない登録を書く（スイッチをオンにする前の登録・書けなかった登録）。1 回に 20 件まで。
+ */
+export async function backfillDateShiftMetafields(
+  admin: AdminClient,
+  shopId: string,
+): Promise<RegisterResult> {
+  if (!(await isDateShiftMetafieldEnabled(shopId))) {
+    return {
+      ok: false,
+      message: "注文への記録がオフです。先に「オンにする」を押してください。",
+    };
+  }
+  const rows = await prisma.settlementDateShift.findMany({
+    where: {
+      shopId,
+      OR: [{ metafieldSyncedAt: null }, { metafieldSyncError: { not: null } }],
+    },
+    select: { orderId: true, orderName: true },
+    distinct: ["orderId"],
+    orderBy: { orderId: "asc" },
+    take: BACKFILL_BATCH,
+  });
+  if (rows.length === 0)
+    return {
+      ok: true,
+      message: "まだ書いていない注文はありません。",
+      confirmedDays: [],
+      summaryFailedDays: [],
+    };
+  const failed: string[] = [];
+  for (const r of rows) {
+    if (
+      (await syncSettlementDateShiftMetafield(admin, shopId, r.orderId)) !==
+      true
+    )
+      failed.push(r.orderName ?? "注文");
+  }
+  const left = await countDateShiftOrdersNotWritten(shopId);
+  const done = rows.length - failed.length;
+  return {
+    ok: true,
+    message:
+      `${done} 件の注文に書きました。` +
+      (failed.length > 0
+        ? ` ${failed.join("・")} は書けませんでした（もう一度押すと書き直します）。`
+        : "") +
+      (left > 0 ? ` 残り ${left} 件です。もう一度押してください。` : ""),
+    confirmedDays: [],
+    summaryFailedDays: [],
+  };
+}
+
+/** 注文の記録に書けなかった注文があれば、成功の文に足す一文 */
+function metafieldWarning(failedNames: string[]): string {
+  return failedNames.length > 0
+    ? ` ただし ${failedNames.join("・")} は注文の記録に書けませんでした（この画面と精算の数は直っています）。この画面の「まだ書いていない注文を書く」で書き直せます。`
+    : "";
 }
 
 /** 売上サマリーの日次の数を直し、精算をもう確定している日と、直せなかった日を返す */
