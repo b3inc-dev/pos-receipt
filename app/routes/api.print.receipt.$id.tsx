@@ -23,7 +23,7 @@ import {
   type PrintSettings,
 } from "../utils/appSettings.server";
 import { resolvePaperWidthMm } from "../services/printUnification.server";
-import { parseReceiptPrintSnapshot, receiptIssueDateInTimeZone } from "../services/receiptPrintSnapshot.server";
+import { parseReceiptPrintSnapshot, receiptIssueDateInTimeZone, withReissueMark } from "../services/receiptPrintSnapshot.server";
 import { getShopTimezoneForDaily } from "../utils/shopTimezone.server";
 import { PRINT_CSP } from "../services/receiptLayoutPrint.server";
 import { insertPrintMarkAtTop, printMarksFor } from "../services/printMarks";
@@ -125,7 +125,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       ),
       paperWidthMm: paper,
     });
-    return corsHtml(request, applyPrinterProfile(insertPrintMarkAtTop(html, printMarks), printSettings.receiptPrinterProfile, paper));
+    // 紙面を保存する前の領収書: 再発行の印（T 2026-12-06）を入れてから、再印字の印をその上に足す
+    const withReissue = withReissueMark(html, issued.isReissue, templateData as unknown as Record<string, unknown>);
+    return corsHtml(request, applyPrinterProfile(insertPrintMarkAtTop(withReissue, printMarks), printSettings.receiptPrinterProfile, paper));
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
     return corsErrorJson(request, { ok: false, error: message }, 500);

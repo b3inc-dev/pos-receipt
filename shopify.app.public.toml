@@ -27,7 +27,14 @@ topics = ["orders/updated"]
 uri = "/webhooks/orders/updated"
 
 [access_scopes]
-scopes = "read_orders,read_locations,read_gift_cards,read_products,write_draft_orders,write_orders"
+# read_customers: マイページの領収書で「注文がログイン中のお客様のものか」を確かめる（order.customer）
+scopes = "read_orders,read_locations,read_customers,read_gift_cards,read_products,write_draft_orders,write_orders"
+
+# マイページの領収書の入口（公開URL: https://{shop}/apps/pos-receipt/receipt?order=<注文の番号>）
+[app_proxy]
+url = "/apps/pos-receipt"
+prefix = "apps"
+subpath = "pos-receipt"
 
 [auth]
 redirect_urls = [ "https://pos-receipt.onrender.com" ]

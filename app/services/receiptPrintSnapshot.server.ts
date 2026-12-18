@@ -1,4 +1,5 @@
 import { renderPrintReceiptHtml } from "./printReceiptHtml";
+import { insertPrintMarkAtTop } from "./printMarks";
 import { getCalendarDateStringInTimeZone } from "../utils/calendarDateInTimeZone";
 
 export const RECEIPT_PRINT_SNAPSHOT_FORMAT = "receipt-print-snapshot-v1";
@@ -116,7 +117,25 @@ export type ReceiptIssueForPrint = {
   currency: string | null;
   createdAt: Date;
   orderName: string | null;
+  /** 再発行なら紙のいちばん上に「再発行」の印を入れる（T 2026-12-06） */
+  isReissue?: boolean;
 };
+
+/**
+ * 再発行の印（T 2026-12-06「店の紙の領収書にも再発行の文字を入れる」）。
+ * 領収書の設定の「再発行の印を出す」（showReissueMark、既定オン）と文言（reissueLabel、既定「再発行」）に従う。
+ * 再印字の印と同じ見た目で、レシートのいちばん上に入れる（標準の紙・レイアウトの紙・コードのレイアウトのどれでも）。
+ */
+export function reissueMarks(isReissue: boolean | undefined, templateData: Record<string, unknown>): string[] {
+  if (!isReissue) return [];
+  if (templateData.showReissueMark === false) return [];
+  const label = String(templateData.reissueLabel ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 20);
+  return [label || "再発行"];
+}
+
+export function withReissueMark(html: string, isReissue: boolean | undefined, templateData: Record<string, unknown>): string {
+  return insertPrintMarkAtTop(html, reissueMarks(isReissue, templateData));
+}
 
 /**
  * 発行日（店のタイムゾーンの暦日）。サーバーは UTC なので、toISOString() の日付を使うと
@@ -172,8 +191,8 @@ export function renderReceiptHtmlByPaperWidth(
     showDate: Boolean(t.showDate ?? t.showIssueDate),
   };
   return {
-    58: renderPrintReceiptHtml({ ...model, paperWidthMm: 58 }),
-    80: renderPrintReceiptHtml({ ...model, paperWidthMm: 80 }),
+    58: withReissueMark(renderPrintReceiptHtml({ ...model, paperWidthMm: 58 }), row.isReissue, templateData),
+    80: withReissueMark(renderPrintReceiptHtml({ ...model, paperWidthMm: 80 }), row.isReissue, templateData),
   };
 }
 

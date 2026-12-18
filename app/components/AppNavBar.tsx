@@ -16,6 +16,7 @@ const GROUP_PATHS: Record<string, string[]> = {
     "/app/receipt-template",
     "/app/receipt-print-layout",
     "/app/receipt-history",
+    "/app/customer-receipt",
     "/app/print-settings",
   ],
   "/app/settlement-settings": [
