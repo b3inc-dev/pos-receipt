@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { customersQuery, getMemberIdByLineId } from "../lib/customer.server";
+import { customersQuery, getMemberIdByLineId, resetMemberCardLineIndex } from "../lib/customer.server";
 import { clearFieldFilterCache, lineFieldFilterState } from "../lib/memberCardFieldFilter.server";
 import {
   DEFAULT_LINE_ID_FIELDS,
@@ -84,8 +84,12 @@ function fakeAdmin(customers: Customer[], opts: FakeOptions = {}) {
       const tag = /^tag:"(.+)"$/.exec(search)?.[1];
       const meta = /^metafields\.([^.]+)\.([^:]+):\*$/.exec(search);
       const ignored = opts.ignoredFilters?.includes(search);
+      // 表で見つけた人を読み直す検索（id:<数字>）
+      const byId = /^id:(\d+)$/.exec(search)?.[1];
       const hits = customers.filter((c) =>
-        tag ? c.tags.includes(tag) : meta ? ignored || Boolean(c.fields[`${meta[1]}.${meta[2]}`]) : false
+        byId
+          ? c.id.endsWith(`/${byId}`)
+          : tag ? c.tags.includes(tag) : meta ? ignored || Boolean(c.fields[`${meta[1]}.${meta[2]}`]) : false
       );
       const nodes = hits.map((c) => {
         const node: Record<string, unknown> = { id: c.id, metafield: c.memberId ? { value: c.memberId } : null };
@@ -101,7 +105,10 @@ function fakeAdmin(customers: Customer[], opts: FakeOptions = {}) {
   return { admin: admin as unknown as Parameters<typeof getMemberIdByLineId>[0], searches, definitionReads, tagged };
 }
 
-beforeEach(() => clearFieldFilterCache());
+beforeEach(() => {
+  clearFieldFilterCache();
+  resetMemberCardLineIndex();
+});
 
 describe("会員証が読む LINE ユーザー ID の項目", () => {
   it("既定は line_crm.line_user_id → socialplus.line。環境変数で並べ替えられ、形の合わないものと予約の namespace は捨てる", () => {
@@ -133,10 +140,12 @@ describe("会員証が読む LINE ユーザー ID の項目", () => {
     ]);
     const a = await getMemberIdByLineId(shop.admin, LINE_A, { sleep: async () => {} });
     assert.ok(a.ok && a.memberId === "M1");
-    assert.deepEqual(shop.searches, [`tag:"line:${LINE_A.toLowerCase()}"`, "metafields.line_crm.line_user_id:*"]);
+    // 表で見つけた人は id で読み直す（ポイントなどを今の値にする）
+    assert.deepEqual(shop.searches, [`tag:"line:${LINE_A.toLowerCase()}"`, "metafields.line_crm.line_user_id:*", "id:1"]);
     const b = await getMemberIdByLineId(shop.admin, LINE_B, { sleep: async () => {} });
     assert.ok(b.ok && b.memberId === "M2");
-    assert.deepEqual(shop.searches.slice(2), [`tag:"line:${LINE_B.toLowerCase()}"`, "metafields.line_crm.line_user_id:*", "metafields.socialplus.line:*"]);
+    // line_crm の表は使い回すので全件を見直さない
+    assert.deepEqual(shop.searches.slice(3), [`tag:"line:${LINE_B.toLowerCase()}"`, "metafields.socialplus.line:*", "id:2"]);
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(shop.tagged.length, 2, "見つけた人にタグを付ける");
 
@@ -175,10 +184,11 @@ describe("全件スキャンは絞り込みが効く項目だけ（レビュー 
   it("定義が無い・絞り込みがオフ・処理中の項目は全件を見ず、socialplus.line は main と同じに見る", async () => {
     for (const definitions of [{}, { "line_crm.line_user_id": { enabled: false, status: "NOT_FILTERABLE" } }, { "line_crm.line_user_id": { enabled: true, status: "IN_PROGRESS" } }]) {
       clearFieldFilterCache();
+      resetMemberCardLineIndex();
       const shop = fakeAdmin(people(), { definitions });
       const b = await getMemberIdByLineId(shop.admin, LINE_B, { sleep: noop, shop: SHOP });
       assert.ok(b.ok && b.memberId === "M2");
-      assert.deepEqual(shop.searches, [`tag:"line:${LINE_B.toLowerCase()}"`, "metafields.socialplus.line:*"]);
+      assert.deepEqual(shop.searches, [`tag:"line:${LINE_B.toLowerCase()}"`, "metafields.socialplus.line:*", "id:2"]);
       assert.deepEqual(shop.definitionReads, ["line_crm.line_user_id"], "socialplus.line の定義は確かめない");
     }
   });
@@ -238,7 +248,7 @@ describe("全件スキャンは絞り込みが効く項目だけ（レビュー 
     assert.deepEqual(a, { ok: false, error: "CUSTOMER_NOT_FOUND" });
     assert.deepEqual(shop.searches.slice(1), ["metafields.line_crm.line_user_id:*", "metafields.socialplus.line:*"]);
     await getMemberIdByLineId(shop.admin, LINE_A, { sleep: noop, shop: SHOP });
-    assert.deepEqual(shop.searches.slice(4), ["metafields.socialplus.line:*"], "次からは line_crm の全件を見ない");
+    assert.deepEqual(shop.searches.slice(4), [], "次からは line_crm の全件を見ない（socialplus.line は表を使い回す）");
     assert.equal(shop.definitionReads.length, 1);
   });
 
@@ -260,6 +270,7 @@ describe("全件スキャンは絞り込みが効く項目だけ（レビュー 
     assert.equal(waits.length, 2, "差し替えた待ち方で待つ");
 
     clearFieldFilterCache();
+    resetMemberCardLineIndex();
     const always = fakeAdmin(people(), { definitionThrows: "throttled" });
     assert.deepEqual(await getMemberIdByLineId(always.admin, LINE_B, { sleep: noop, shop: SHOP }), { ok: false, error: "THROTTLED" });
     assert.equal(always.definitionReads.length, 5, "5 回まで");
@@ -282,6 +293,7 @@ describe("全件スキャンは絞り込みが効く項目だけ（レビュー 
     ];
     for (const [opts, error] of cases) {
       clearFieldFilterCache();
+      resetMemberCardLineIndex();
       const shop = fakeAdmin(twins(), opts);
       assert.deepEqual(await getMemberIdByLineId(shop.admin, LINE_A, { sleep: noop, shop: SHOP }), { ok: false, error });
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -294,6 +306,6 @@ describe("全件スキャンは絞り込みが効く項目だけ（レビュー 
     const b = await getMemberIdByLineId(shop.admin, LINE_B, { sleep: noop, shop: SHOP, fields: parseLineIdFields("socialplus.line") });
     assert.ok(b.ok && b.memberId === "M2");
     assert.deepEqual(shop.definitionReads, []);
-    assert.deepEqual(shop.searches.slice(1), ["metafields.socialplus.line:*"]);
+    assert.deepEqual(shop.searches.slice(1), ["metafields.socialplus.line:*", "id:2"]);
   });
 });
