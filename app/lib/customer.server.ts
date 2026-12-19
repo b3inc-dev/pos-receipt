@@ -135,6 +135,41 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
   return { ok: true, memberId, rankName, pointsApproved, rankDecisionPurchasePrice, expiryDate, expiringPoints };
 }
 
+// ── 全件を見て作る「LINE ユーザー ID → 顧客 ID」の表 ──
+// 2026-12-19 の本番: タグの無いお客様ごとに全件（約 8 分）を見ていて、会員証の問い合わせが 1 列に並び、
+// 後ろの人は数十分待たされ、待つ間に Shopify の鍵（1 時間で切れる）が切れて 401 でまとめて失敗した。
+// また全件を見続けて Shopify の枠を使い切り、精算・売上サマリーも Throttled で失敗した。
+// そこで、全件を見るのは店・項目ごとに同時に 1 回だけにし、見た結果を表にして 15 分使い回す。
+// 問い合わせは表ができるのを最大 25 秒だけ待ち、間に合わなければ「混雑」を返す（表づくりは裏で続く）。
+
+/** 表を使い回す時間。過ぎたら次の問い合わせで作り直す。 */
+export const MEMBER_CARD_INDEX_TTL_MS = 15 * 60 * 1000;
+/** 1 回の問い合わせが表を待つ時間。過ぎたら「混雑」を返す。 */
+export const MEMBER_CARD_WAIT_MS = 25 * 1000;
+/** 表づくりでページの間に置く間。精算・売上サマリーの分の Shopify の枠を残す。 */
+export const MEMBER_CARD_PAGE_PAUSE_MS = 1000;
+
+type LineIndex = { builtAt: number; map: Map<string, string> };
+type IndexOutcome = LineIndex | "none" | "failed" | "throttled";
+
+const lineIndexCache = new Map<string, LineIndex>();
+const lineIndexBuilds = new Map<string, Promise<IndexOutcome>>();
+
+/** 試験用: 表と作りかけの記録を消す。 */
+export function resetMemberCardLineIndex(): void {
+  lineIndexCache.clear();
+  lineIndexBuilds.clear();
+}
+
+function lineIndexKey(shop: string | undefined, field: LineIdField): string {
+  return `${shop ?? ""}\n${fieldLabel(field)}`;
+}
+
+function numericCustomerId(gid: string): string | undefined {
+  const m = /(\d+)$/.exec(gid);
+  return m ? m[1] : undefined;
+}
+
 /**
  * LINE user ID（sub）に一致する LINE ユーザー ID の顧客メタフィールドを持つ顧客を検索し、
  * その顧客の membership.id（会員番号）を返す。
@@ -143,7 +178,8 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
  * 最初に値が入っている項目の値（memberCardLineFields.ts の customerLineId）。
  *
  * ファストパス: tag:"line:<lineUserId>" で1回検索（タグ登録済みの場合）。
- * スローパス:  項目ごとに metafields.<namespace>.<key>:* で全件スキャン（並べた順。ページ制限なし）。
+ * スローパス:  項目ごとに metafields.<namespace>.<key>:* で全件を見て表を作り（店・項目ごとに同時に 1 回、15 分使い回す）、
+ *              表で見つけた顧客 ID でその人だけを読み直す。表を 25 秒待っても間に合わなければ THROTTLED。
  *              socialplus.line 以外は、定義の絞り込みが効く項目だけ（memberCardFieldFilter.server.ts）。
  *              先の項目を見られなかったら、後の項目は見ずに API_ERROR（別の人を返さない）。
  *              見つかった顧客に line: タグを fire-and-forget で追加し、次回からファストパスが効く。
@@ -151,7 +187,15 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
 export async function getMemberIdByLineId(
   admin: Pick<AdminApiContext, "graphql">,
   lineUserId: string,
-  options: { fields?: readonly LineIdField[]; sleep?: (ms: number) => Promise<void>; shop?: string } = {}
+  options: {
+    fields?: readonly LineIdField[];
+    sleep?: (ms: number) => Promise<void>;
+    shop?: string;
+    now?: () => number;
+    waitMs?: number;
+    pagePauseMs?: number;
+    indexTtlMs?: number;
+  } = {}
 ): Promise<GetMemberIdResponse> {
   if (!lineUserId?.trim()) {
     return { ok: false, error: "CUSTOMER_NOT_FOUND" };
@@ -159,9 +203,15 @@ export async function getMemberIdByLineId(
 
   const fields = options.fields && options.fields.length > 0 ? options.fields : readLineIdFields();
   const wait = options.sleep ?? sleep;
+  const now = options.now ?? Date.now;
+  const waitMs = options.waitMs ?? MEMBER_CARD_WAIT_MS;
+  const pagePauseMs = options.pagePauseMs ?? MEMBER_CARD_PAGE_PAUSE_MS;
+  const indexTtlMs = options.indexTtlMs ?? MEMBER_CARD_INDEX_TTL_MS;
   const query = customersQuery(fields);
   const lineVariables = lineFieldSelections(fields).variables;
   const lineIdNorm = lineUserId.trim().toLowerCase();
+  const startedAt = now();
+  const waitUntil = startedAt + waitMs;
   console.info("[member-card] Searching for LINE sub (last4):", lineIdNorm.slice(-4));
 
   const matches = (node: CustomerNode & Record<string, unknown>) => {
@@ -177,14 +227,108 @@ export async function getMemberIdByLineId(
   };
 
   /** 検索。Throttled は待ってやり直し（2s → 4s → 8s → 16s）、使い切ったら ThrottledExhaustedError を投げる。 */
-  const runQueryWithRetry = (search: string, after: string | null): Promise<CustomersJson> =>
+  const runQueryWithRetry = (search: string, after: string | null, deadlineAt?: number): Promise<CustomersJson> =>
     adminGraphqlWithRetry<CustomersJson>(
       admin as unknown as AdminGraphqlClient,
       query,
       { variables: { query: search, first: FIRST_PAGE, after, ...lineVariables } },
       "member-card customers",
-      { sleep: wait }
+      { sleep: wait, deadlineAt, now }
     );
+
+  /** 1 項目の全件を見て表を作る。値の空の人が返れば絞り込みが効いていないと見て "none"。 */
+  const buildFieldIndex = async (field: LineIdField, fieldIndex: number): Promise<IndexOutcome> => {
+    const legacy = isLegacyLineIdField(field);
+    const search = fullScanQuery(field);
+    const map = new Map<string, string>();
+    let cursor: string | null = null;
+    let pageCount = 0;
+    const began = now();
+    try {
+      while (true) {
+        const json = await runQueryWithRetry(search, cursor);
+        if (json.errors?.length) {
+          // 本文で errors を返す client のとき（@shopify/shopify-api は投げるので下の catch に来る）。
+          console.error("Customer query errors:", search, json.errors);
+          return "failed";
+        }
+        const nodes = json.data?.customers?.nodes ?? [];
+        const pageInfo = json.data?.customers?.pageInfo;
+        if (pageCount === 0) {
+          if (nodes.length === 0) {
+            console.warn("[member-card]", search, "returned 0 customers.");
+            return { builtAt: now(), map };
+          }
+          console.info("[member-card] Full scan first page:", search, nodes.length, "customers");
+        }
+        for (const node of nodes) {
+          if (!node) continue;
+          if (!legacy && !fieldLineId(node, fieldIndex)) {
+            // 絞り込みが効いていれば値のある人だけが返る。値の空の人がいれば全顧客を見ている。
+            console.warn("[member-card] Filter ignored (customer without value returned). Stop full scan:", search);
+            markFieldNotFilterable(options.shop, field);
+            return "none";
+          }
+          const stored = customerLineId(node, fields);
+          if (stored) {
+            const key = stored.toLowerCase();
+            if (!map.has(key)) map.set(key, node.id);
+          }
+        }
+        if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) break;
+        cursor = pageInfo.endCursor;
+        pageCount++;
+        if (pagePauseMs > 0) await wait(pagePauseMs);
+      }
+      console.info(
+        "[member-card] Index built:", fieldLabel(field), map.size, "ids,", pageCount + 1, "pages,", now() - began, "ms"
+      );
+      return { builtAt: now(), map };
+    } catch (err) {
+      if (err instanceof ThrottledExhaustedError) {
+        console.warn("[member-card] Index build throttled:", fieldLabel(field));
+        return "throttled";
+      }
+      console.error("[member-card] Full scan failed for", fieldLabel(field), err instanceof Error ? err.message : err);
+      return "failed";
+    }
+  };
+
+  /** 表を返す。新しい表があればそれ、作りかけがあれば相乗り、無ければ作り始める。待ちすぎたら "timeout"。 */
+  const fieldIndexFor = async (field: LineIdField, fieldIndex: number): Promise<IndexOutcome | "timeout"> => {
+    const key = lineIndexKey(options.shop, field);
+    const cached = lineIndexCache.get(key);
+    if (cached && now() - cached.builtAt < indexTtlMs) return cached;
+
+    let build = lineIndexBuilds.get(key);
+    if (!build) {
+      console.info("[member-card] Tag miss. Building index (full scan):", fieldLabel(field));
+      build = buildFieldIndex(field, fieldIndex)
+        .then((outcome) => {
+          if (typeof outcome === "object") lineIndexCache.set(key, outcome);
+          return outcome;
+        })
+        .catch((): IndexOutcome => "failed")
+        .finally(() => {
+          if (lineIndexBuilds.get(key) === build) lineIndexBuilds.delete(key);
+        });
+      lineIndexBuilds.set(key, build);
+    } else {
+      console.info("[member-card] Tag miss. Joining index build:", fieldLabel(field));
+    }
+
+    const remaining = waitUntil - now();
+    if (remaining <= 0) return "timeout";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), remaining);
+    });
+    try {
+      return await Promise.race([build, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
 
   try {
     // ── ファストパス: タグ検索（write_customers スコープ取得後、2回目以降に有効）──
@@ -199,91 +343,56 @@ export async function getMemberIdByLineId(
       }
     }
 
-    // ── スローパス: 項目ごとに全件スキャン（件数制限なし）──
+    // ── スローパス: 項目ごとに表で探す ──
     // socialplus.line（前からの項目）は main と同じく、定義を確かめずに全件を見る。
     // ほかの項目は、定義で絞り込みが効く（adminFilterable が FILTERABLE）と確かめられたときだけ見る。
-    // 効かない項目で全件を見ない（2026-07 までは条件が無視されて全顧客が返り、2026-10 からはエラーになるため）。
-    // 値の空の人が返ってきたら絞り込みが効いていないと見て、その項目は打ち切る。
-    // 定義が無い・絞り込みがオフの項目は「確かめた。見ない」として次の項目へ進む（今の本番＝line_crm の定義なし は main と同じ）。
-    // その項目を見られなかったとき（定義を読めない・検索のエラー。本物の client は GraphQL の errors・5xx・通信の切断を
-    // 「投げる」ので、投げられたときも同じ）は、後の項目へ進まずに API_ERROR を返す（固く倒す。レビュー #36 の P2-1）。
-    // 後の項目で見つけた人を返すと、先の項目にいる本人とは別の人を返し、タグまで付けてファストパスで返し続けるため。
-    // Throttled を使い切ったときは THROTTLED を返す（定義の読み込みも検索も同じ）。
-    console.info("[member-card] Tag miss. Falling back to full scan (last4):", lineIdNorm.slice(-4));
-
-    /** 1 項目を全件スキャンする。見つけた人・"none"（いない）・"failed"（見られなかった）を返す。 */
-    const scanField = async (
-      field: LineIdField,
-      fieldIndex: number
-    ): Promise<CustomerNode | "none" | "failed"> => {
-      const legacy = isLegacyLineIdField(field);
-      if (!legacy) {
-        const state = await lineFieldFilterState(admin, options.shop, field, Date.now(), { sleep: wait });
-        if (state !== "usable") {
-          console.warn("[member-card] Skip full scan: filter not usable for", fieldLabel(field), state);
-          return state === "unknown" ? "failed" : "none";
-        }
-      }
-      const search = fullScanQuery(field);
-      let cursor: string | null = null;
-      let pageCount = 0;
-
-      while (true) {
-        const json = await runQueryWithRetry(search, cursor);
-
-        if (json.errors?.length) {
-          // 本文で errors を返す client のとき（@shopify/shopify-api は投げるので下の catch に来る）。
-          console.error("Customer query errors:", search, json.errors);
-          return "failed";
-        }
-
-        const nodes = json.data?.customers?.nodes ?? [];
-        const pageInfo = json.data?.customers?.pageInfo;
-
-        if (pageCount === 0) {
-          if (nodes.length === 0) {
-            console.warn("[member-card]", search, "returned 0 customers.");
-            return "none";
-          }
-          console.info("[member-card] Full scan first page:", search, nodes.length, "customers");
-        }
-
-        for (const node of nodes) {
-          if (!node) continue;
-          if (!legacy && !fieldLineId(node, fieldIndex)) {
-            // 絞り込みが効いていれば値のある人だけが返る。値の空の人がいれば全顧客を見ている。
-            console.warn("[member-card] Filter ignored (customer without value returned). Stop full scan:", search);
-            markFieldNotFilterable(options.shop, field);
-            return "none";
-          }
-          if (matches(node)) return node;
-        }
-
-        if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) return "none";
-
-        cursor = pageInfo.endCursor;
-        pageCount++;
-      }
-    };
-
+    // 定義が無い・絞り込みがオフの項目は「確かめた。見ない」として次の項目へ進む。
+    // その項目を見られなかったときは、後の項目へ進まずに API_ERROR を返す（固く倒す。レビュー #36 の P2-1）。
     for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex += 1) {
       const field = fields[fieldIndex];
-      let found: CustomerNode | "none" | "failed";
-      try {
-        found = await scanField(field, fieldIndex);
-      } catch (err) {
-        if (err instanceof ThrottledExhaustedError) throw err;
-        console.error("[member-card] Full scan failed for", fieldLabel(field), err instanceof Error ? err.message : err);
-        found = "failed";
+      if (!isLegacyLineIdField(field)) {
+        const state = await lineFieldFilterState(admin, options.shop, field, now(), { sleep: wait });
+        if (state !== "usable") {
+          console.warn("[member-card] Skip full scan: filter not usable for", fieldLabel(field), state);
+          if (state === "unknown") {
+            console.warn("[member-card] Could not scan", fieldLabel(field), "- stop (no later field). sub (last4):", lineIdNorm.slice(-4));
+            return { ok: false, error: "API_ERROR" };
+          }
+          continue;
+        }
       }
-      if (found === "failed") {
+
+      const outcome = await fieldIndexFor(field, fieldIndex);
+      if (outcome === "timeout") {
+        console.warn("[member-card] Index not ready within", waitMs, "ms. Reply THROTTLED. sub (last4):", lineIdNorm.slice(-4));
+        return { ok: false, error: "THROTTLED" };
+      }
+      if (outcome === "throttled") return { ok: false, error: "THROTTLED" };
+      if (outcome === "failed") {
         // 見られなかった項目にいる人かもしれないので、後の項目で探さず「見つからない」とも言わない。
         console.warn("[member-card] Could not scan", fieldLabel(field), "- stop (no later field). sub (last4):", lineIdNorm.slice(-4));
         return { ok: false, error: "API_ERROR" };
       }
-      if (found === "none") continue;
+      if (outcome === "none") continue;
 
-      const node = found;
+      const customerGid = outcome.map.get(lineIdNorm);
+      if (!customerGid) continue;
+      const numericId = numericCustomerId(customerGid);
+      if (!numericId) continue;
+
+      // 表は最大 15 分前のもの。ポイントなどは今の値を出したいので、その人だけを読み直す。
+      const byIdJson = await runQueryWithRetry(`id:${numericId}`, null, now() + waitMs);
+      if (byIdJson.errors?.length) {
+        console.error("Customer query errors:", `id:${numericId}`, byIdJson.errors);
+        return { ok: false, error: "API_ERROR" };
+      }
+      const node = (byIdJson.data?.customers?.nodes ?? []).find((n) => n && n.id === customerGid);
+      if (!node || !matches(node)) {
+        // 表を作った後に LINE の連携が外れた・変わった。この項目では見つからない扱い。
+        console.warn("[member-card] Index hit but customer no longer matches. sub (last4):", lineIdNorm.slice(-4));
+        continue;
+      }
+
       // タグを追加して次回からファストパスが効くようにする（fire-and-forget）
       admin.graphql(TAGS_ADD_MUTATION, { variables: { id: node.id, tags: [lineTag] } })
         .then(async (res) => {
@@ -302,7 +411,7 @@ export async function getMemberIdByLineId(
     if (err instanceof ThrottledExhaustedError) {
       return { ok: false, error: "THROTTLED" };
     }
-    console.error("getMemberIdByLineId error:", err);
+    console.error("getMemberIdByLineId error:", err instanceof Error ? err.message : err);
     return { ok: false, error: "API_ERROR" };
   }
 }

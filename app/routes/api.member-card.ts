@@ -12,9 +12,6 @@ import {
 } from "../lib/customer.server";
 import { isInhouseMode } from "../utils/planFeatures.server";
 
-/** ショップごとに会員検索を直列化し、同時 GraphQL 呼び出しを抑えて Throttled を防ぐ */
-const shopMemberCardQueue = new Map<string, Promise<GetMemberIdResponse>>();
-
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -99,16 +96,10 @@ export async function action({ request }: ActionFunctionArgs) {
     );
   }
 
-  const memberResult = await ((): Promise<GetMemberIdResponse> => {
-    const prev = shopMemberCardQueue.get(shop) ?? Promise.resolve();
-    const task = prev
-      .then(() => getMemberIdByLineId(admin, verifyResult.sub, { shop }))
-      .finally(() => {
-        if (shopMemberCardQueue.get(shop) === task) shopMemberCardQueue.delete(shop);
-      });
-    shopMemberCardQueue.set(shop, task);
-    return task;
-  })();
+  // 以前は店ごとに 1 列に並べていたが、全件を見る人（約 8 分）の後ろでタグで見つかる人まで数十分待ち、
+  // 待つ間に Shopify の鍵が切れて 401 でまとめて失敗した（2026-12-19）。
+  // 全件を見るのは getMemberIdByLineId の中で同時に 1 回にまとめたので、ここでは並べない。
+  const memberResult: GetMemberIdResponse = await getMemberIdByLineId(admin, verifyResult.sub, { shop });
 
   if (!memberResult.ok) {
     const status =
