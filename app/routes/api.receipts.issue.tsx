@@ -14,6 +14,7 @@ import {
   receiptIssueDateInTimeZone,
   renderReceiptHtmlByPaperWidth,
   storedReceiptIssueDate,
+  withReissueMark,
 } from "../services/receiptPrintSnapshot.server";
 import { getPrintLayout, renderLayoutForPrint } from "../services/receiptLayoutPrint.server";
 import { LAYOUT_RECEIPT_ORDER_QUERY, receiptTemplateData } from "../services/receiptLayoutAdapters";
@@ -199,7 +200,14 @@ export async function action({ request }: ActionFunctionArgs) {
           const html58 = renderLayoutForPrint(receiptLayout, data, 58);
           const html80 = renderLayoutForPrint(receiptLayout, data, 80);
           // どちらかでも作れなければ、今までの領収書のまま（58 と 80 で紙面が違うものを保存しない）
-          if (html58 && html80) rendered = { 58: html58, 80: html80 };
+          // 再発行の印は標準の紙と同じく、レイアウトの紙のいちばん上にも入れる（T 2026-12-06）
+          if (html58 && html80) {
+            const t = templateData as unknown as Record<string, unknown>;
+            rendered = {
+              58: withReissueMark(html58, created.isReissue, t),
+              80: withReissueMark(html80, created.isReissue, t),
+            };
+          }
         } catch (e) {
           console.warn("[receipt-layout] receipt render failed; using the standard receipt", {
             error: (e instanceof Error ? e.message : String(e)).slice(0, 200),

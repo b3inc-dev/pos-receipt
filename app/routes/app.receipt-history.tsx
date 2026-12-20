@@ -26,6 +26,7 @@ import { DateFilter } from "../components/DateFilter";
 import { getAppSetting } from "../utils/appSettings.server";
 import { formatReceiptIssuer, parseStaffNameMap, STAFF_DISPLAY_NAMES_SETTING_KEY } from "../utils/receiptIssuer";
 import { receiptIdsIssuedWithoutReissue } from "../utils/receiptReissue";
+import { RECEIPT_SOURCE_CUSTOMER_ACCOUNT } from "../utils/customerReceipt";
 
 const PAGE_SIZE = 30;
 
@@ -76,6 +77,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
         isReissue: true,
         createdBy: true,
         createdByStaffId: true,
+        source: true,
         createdAt: true,
       },
     }),
@@ -110,7 +112,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
       templateVersion: r.templateVersion,
       isReissue: r.isReissue,
       issuedWithoutReissue: withoutReissue.has(r.id),
-      issuerLabel: formatReceiptIssuer(r.createdBy, r.createdByStaffId, staffNames),
+      // お客様がマイページから出した分は「マイページ（お客様）」（スタッフの名前は無い）
+      issuerLabel: r.source === RECEIPT_SOURCE_CUSTOMER_ACCOUNT
+        ? "マイページ（お客様）"
+        : formatReceiptIssuer(r.createdBy, r.createdByStaffId, staffNames),
       createdAt: r.createdAt.toISOString(),
     })),
     total,
@@ -187,7 +192,7 @@ export default function ReceiptHistoryPage() {
               {items.length === 0 ? (
                 <EmptyState heading="領収書発行履歴がありません" image="">
                   <Text as="p" tone="subdued">
-                    POSの領収書タイルから領収書を発行すると、ここに履歴が表示されます。
+                    POSの領収書タイルやお客様のマイページから領収書を発行すると、ここに履歴が表示されます。
                   </Text>
                 </EmptyState>
               ) : (
