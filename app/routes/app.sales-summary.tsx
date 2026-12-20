@@ -151,6 +151,11 @@ function SalesSummaryContent({data}: {data: SummaryData}) {
     | { locations?: Array<any>; channels?: Array<any> };
   const recomputeDebugLocations = recomputeDebug?.locations ?? [];
   const recomputeDebugChannels = recomputeDebug?.channels ?? [];
+  const notice: { tone: "critical" | "warning"; title: string; body: string } | null = data.loadError
+    ? { tone: "critical", title: "一部を集計できませんでした", body: String(data.loadError) }
+    : data.loadWarning
+      ? { tone: "warning", title: "確認してください", body: String(data.loadWarning) }
+      : null;
 
   const tableRows = useMemo(() => {
     if (!data.hasAccess) return [];
@@ -293,17 +298,14 @@ function SalesSummaryContent({data}: {data: SummaryData}) {
       <Page title="売上サマリー">
         <TabGroupBar tabs={REPORTS_TABS} />
         <Layout>
-          {data.loadError && (
+          {/* お知らせ枠は 1 画面に 1 つ（UI ルール 5 章）。失敗 → 注意の順に 1 つだけ出す。
+              取り直し・プランの案内は下でそれぞれの条件のときだけ（失敗・注意があるときは出さない）。 */}
+          {notice && (
             <Layout.Section>
-              <Banner tone="critical">売上サマリー読込エラー: {data.loadError}</Banner>
+              <Banner tone={notice.tone} title={notice.title}>{notice.body}</Banner>
             </Layout.Section>
           )}
-          {data.loadWarning && (
-            <Layout.Section>
-              <Banner tone="warning">{data.loadWarning}</Banner>
-            </Layout.Section>
-          )}
-          {data.hasAccess && data.recomputeDailyApplied && (
+          {!notice && data.hasAccess && data.recomputeDailyApplied && (
             <Layout.Section>
               <Banner tone="success">
                 この日の店舗行とチャネル行を、保存済みのキャッシュを使わずに取り直しました。次にページを開くときは、またキャッシュが使われます。
@@ -355,7 +357,7 @@ function SalesSummaryContent({data}: {data: SummaryData}) {
               )}
             </Layout.Section>
           )}
-          {data.hasAccess && data.recomputeChannelMonthApplied && (
+          {!notice && data.hasAccess && data.recomputeChannelMonthApplied && (
             <Layout.Section>
               <Banner tone="success">
                 表示中の月について、チャネル用の日ごとの保存データをいったん消してから集計し直しました。月次の店舗行は従来どおりです。
@@ -373,7 +375,7 @@ function SalesSummaryContent({data}: {data: SummaryData}) {
               </Box>
             </Layout.Section>
           )}
-          {!data.hasAccess && (
+          {!notice && !data.hasAccess && (
             <Layout.Section>
               <Banner tone="warning">{data.planMessage}</Banner>
             </Layout.Section>
