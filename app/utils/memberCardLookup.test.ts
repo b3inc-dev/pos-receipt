@@ -23,7 +23,15 @@ function customer(n: number, lineId: string | null, memberId: string | null = `M
 /** 偽の admin。全件のページ・id 検索・タグ検索に答え、呼ばれた検索を数える。 */
 function fakeAdmin(
   pages: Node[][],
-  opts: { tagNodes?: Node[]; scanGate?: Promise<void>; scanError?: Error } = {}
+  opts: {
+    tagNodes?: Node[];
+    scanGate?: Promise<void>;
+    scanError?: Error;
+    /** 変わった人だけの検索（updated_at:>）に返す人。 */
+    updated?: Node[];
+    /** 全件のページに付ける枠の残り。 */
+    throttleStatus?: { maximumAvailable: number; currentlyAvailable: number; restoreRate: number };
+  } = {}
 ) {
   const calls: string[] = [];
   const all = pages.flat();
@@ -39,7 +47,10 @@ function fakeAdmin(
         body = { data: { customers: { nodes: opts.tagNodes ?? [], pageInfo: { hasNextPage: false, endCursor: null } } } };
       } else if (search.startsWith("id:")) {
         const id = `gid://shopify/Customer/${search.slice(3)}`;
-        body = { data: { customers: { nodes: all.filter((n) => n.id === id), pageInfo: { hasNextPage: false } } } };
+        const pool = [...(opts.updated ?? []), ...all];
+        body = { data: { customers: { nodes: pool.filter((n) => n.id === id).slice(0, 1), pageInfo: { hasNextPage: false } } } };
+      } else if (search.includes(" AND updated_at:>")) {
+        body = { data: { customers: { nodes: opts.updated ?? [], pageInfo: { hasNextPage: false, endCursor: null } } } };
       } else if (search.startsWith("metafields.")) {
         if (opts.scanGate) await opts.scanGate;
         if (opts.scanError) throw opts.scanError;
@@ -51,6 +62,7 @@ function fakeAdmin(
               pageInfo: { hasNextPage: page + 1 < pages.length, endCursor: page + 1 < pages.length ? String(page + 1) : null },
             },
           },
+          ...(opts.throttleStatus ? { extensions: { cost: { throttleStatus: opts.throttleStatus } } } : {}),
         };
       } else {
         throw new Error(`unexpected query ${search} ${query.slice(0, 20)}`);
@@ -58,8 +70,9 @@ function fakeAdmin(
       return { json: async () => body };
     },
   };
-  const scans = () => calls.filter((c) => c.startsWith("metafields.")).length;
-  return { admin, calls, scans };
+  const scans = () => calls.filter((c) => c.startsWith("metafields.") && !c.includes("updated_at")).length;
+  const refreshes = () => calls.filter((c) => c.includes("updated_at:>")).length;
+  return { admin, calls, scans, refreshes };
 }
 
 const noSleep = async () => {};
@@ -100,14 +113,70 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
     assert.equal(scans(), 1, "使い回すので増えない");
   });
 
-  it("15 分過ぎた表は作り直す", async () => {
+  it("15 分過ぎた表は、全件を見ずに変わった人だけ読み足す（前の人も残る）", async () => {
+    let clock = Date.parse("2026-12-20T03:00:00Z");
+    const now = () => clock;
+    const updated = [customer(5, "Unew")];
+    const { admin, scans, refreshes, calls } = fakeAdmin([[customer(1, "Uaaa")]], { updated });
+    await getMemberIdByLineId(admin, "Uaaa", { ...base, now });
+    clock += 15 * 60 * 1000 + 1;
+    const r = await getMemberIdByLineId(admin, "Unew", { ...base, now });
+    assert.equal(r.ok && r.memberId, "M5");
+    const old = await getMemberIdByLineId(admin, "Uaaa", { ...base, now });
+    assert.equal(old.ok && old.memberId, "M1");
+    assert.equal(scans(), 1, "全件は 1 回だけ");
+    assert.equal(refreshes(), 1);
+    // 前に読んだ時刻から 10 分さかのぼって読む
+    assert.ok(calls.includes("metafields.socialplus.line:* AND updated_at:>'2026-12-20T02:50:00.000Z'"));
+  });
+
+  it("6 時間過ぎた表は全件を見直す", async () => {
     let clock = 1_000_000;
     const now = () => clock;
-    const { admin, scans } = fakeAdmin([[customer(1, "Uaaa")]]);
+    const { admin, scans, refreshes } = fakeAdmin([[customer(1, "Uaaa")]]);
     await getMemberIdByLineId(admin, "Uzzz", { ...base, now });
-    clock += 15 * 60 * 1000 + 1;
+    clock += 6 * 60 * 60 * 1000 + 1;
     await getMemberIdByLineId(admin, "Uzzz", { ...base, now });
     assert.equal(scans(), 2);
+    assert.equal(refreshes(), 0);
+  });
+
+  it("表にいない人: 表が 2 分より古ければ変わった人だけ読み足して見つける。2 分以内なら読まずに「見つからない」", async () => {
+    let clock = 1_000_000;
+    const now = () => clock;
+    const updated: Node[] = [];
+    const { admin, refreshes } = fakeAdmin([[customer(1, "Uaaa")]], { updated });
+    await getMemberIdByLineId(admin, "Uaaa", { ...base, now });
+    clock += 60 * 1000;
+    assert.deepEqual(await getMemberIdByLineId(admin, "Unew", { ...base, now }), { ok: false, error: "CUSTOMER_NOT_FOUND" });
+    assert.equal(refreshes(), 0);
+    updated.push(customer(7, "Unew"));
+    clock += 60 * 1000 + 1;
+    const r = await getMemberIdByLineId(admin, "Unew", { ...base, now });
+    assert.equal(r.ok && r.memberId, "M7");
+    assert.equal(refreshes(), 1);
+  });
+
+  it("表づくりは枠が半分を切ったら、戻るまで待つ（最大 10 秒）", async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => { waits.push(ms); };
+    const pages = [[customer(1, "Uaaa")], [customer(2, "Ubbb")]];
+    const { admin } = fakeAdmin(pages, {
+      throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 400, restoreRate: 100 },
+    });
+    await getMemberIdByLineId(admin, "Ubbb", { ...base, sleep, pagePauseMs: 300 });
+    // 床 1000 まで 600 足りない → 100/秒で 6 秒待つ
+    assert.deepEqual(waits, [6000]);
+  });
+
+  it("枠に余裕があればページの間は最小の間だけ", async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => { waits.push(ms); };
+    const { admin } = fakeAdmin([[customer(1, "Uaaa")], [customer(2, "Ubbb")]], {
+      throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 1900, restoreRate: 100 },
+    });
+    await getMemberIdByLineId(admin, "Ubbb", { ...base, sleep, pagePauseMs: 300 });
+    assert.deepEqual(waits, [300]);
   });
 
   it("表が待ち時間に間に合わなければ「混雑」。表づくりは裏で続き、次は見つかる", async () => {

@@ -118,6 +118,9 @@ type CustomersJson = {
     };
   };
   errors?: Array<{ message?: string }>;
+  extensions?: {
+    cost?: { throttleStatus?: { maximumAvailable: number; currentlyAvailable: number; restoreRate: number } };
+  };
 };
 
 type CustomerNode = {
@@ -142,14 +145,25 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
 // そこで、全件を見るのは店・項目ごとに同時に 1 回だけにし、見た結果を表にして 15 分使い回す。
 // 問い合わせは表ができるのを最大 25 秒だけ待ち、間に合わなければ「混雑」を返す（表づくりは裏で続く）。
 
-/** 表を使い回す時間。過ぎたら次の問い合わせで作り直す。 */
+/** 表を使い回す時間。過ぎたら次の問い合わせで「変わった人だけ」読み足す。 */
 export const MEMBER_CARD_INDEX_TTL_MS = 15 * 60 * 1000;
+/** 全件を見直す間隔。これより新しい表は、変わった人（updated_at）だけ読み足して使う。 */
+export const MEMBER_CARD_FULL_REBUILD_MS = 6 * 60 * 60 * 1000;
+/** 表にいない人が来たとき、表がこれより古ければ変わった人だけ読み足してから答える（連携したばかりの人のため）。 */
+export const MEMBER_CARD_MISS_REFRESH_MS = 2 * 60 * 1000;
+/** 読み足すときに前の時刻からさかのぼる幅（時計のずれ・反映の遅れの分）。 */
+const INCREMENTAL_OVERLAP_MS = 10 * 60 * 1000;
+/** 表づくりは Shopify の枠がこの割合より少なくなったら、戻るまで待つ（精算・売上サマリーの分を残す）。 */
+export const MEMBER_CARD_BUDGET_FLOOR = 0.5;
+/** 枠が戻るのを 1 回で待つ上限。 */
+const BUDGET_WAIT_CAP_MS = 10 * 1000;
 /** 1 回の問い合わせが表を待つ時間。過ぎたら「混雑」を返す。 */
 export const MEMBER_CARD_WAIT_MS = 25 * 1000;
-/** 表づくりでページの間に置く間。精算・売上サマリーの分の Shopify の枠を残す。 */
-export const MEMBER_CARD_PAGE_PAUSE_MS = 1000;
+/** 表づくりでページの間に置く最小の間。枠が減っていればもっと待つ（paceByBudget）。 */
+export const MEMBER_CARD_PAGE_PAUSE_MS = 300;
 
-type LineIndex = { builtAt: number; map: Map<string, string> };
+/** builtAt = 全件を見終えた時刻、refreshedAt = 最後に読み足した（または全件を見た）時刻。 */
+type LineIndex = { builtAt: number; refreshedAt: number; map: Map<string, string> };
 type IndexOutcome = LineIndex | "none" | "failed" | "throttled";
 
 const lineIndexCache = new Map<string, LineIndex>();
@@ -195,6 +209,8 @@ export async function getMemberIdByLineId(
     waitMs?: number;
     pagePauseMs?: number;
     indexTtlMs?: number;
+    fullRebuildMs?: number;
+    missRefreshMs?: number;
   } = {}
 ): Promise<GetMemberIdResponse> {
   if (!lineUserId?.trim()) {
@@ -207,6 +223,8 @@ export async function getMemberIdByLineId(
   const waitMs = options.waitMs ?? MEMBER_CARD_WAIT_MS;
   const pagePauseMs = options.pagePauseMs ?? MEMBER_CARD_PAGE_PAUSE_MS;
   const indexTtlMs = options.indexTtlMs ?? MEMBER_CARD_INDEX_TTL_MS;
+  const fullRebuildMs = options.fullRebuildMs ?? MEMBER_CARD_FULL_REBUILD_MS;
+  const missRefreshMs = options.missRefreshMs ?? MEMBER_CARD_MISS_REFRESH_MS;
   const query = customersQuery(fields);
   const lineVariables = lineFieldSelections(fields).variables;
   const lineIdNorm = lineUserId.trim().toLowerCase();
@@ -236,14 +254,36 @@ export async function getMemberIdByLineId(
       { sleep: wait, deadlineAt, now }
     );
 
-  /** 1 項目の全件を見て表を作る。値の空の人が返れば絞り込みが効いていないと見て "none"。 */
-  const buildFieldIndex = async (field: LineIdField, fieldIndex: number): Promise<IndexOutcome> => {
+  /** 枠が床より少なければ、戻るまで待つ（最大 10 秒）。cost が無い client では固定の間だけ置く。 */
+  const paceByBudget = async (json: CustomersJson) => {
+    const t = json.extensions?.cost?.throttleStatus;
+    let waitFor = pagePauseMs;
+    if (t && t.maximumAvailable > 0 && t.restoreRate > 0) {
+      const floor = t.maximumAvailable * MEMBER_CARD_BUDGET_FLOOR;
+      if (t.currentlyAvailable < floor) {
+        waitFor = Math.max(waitFor, Math.min(BUDGET_WAIT_CAP_MS, Math.ceil(((floor - t.currentlyAvailable) / t.restoreRate) * 1000)));
+      }
+    }
+    if (waitFor > 0) await wait(waitFor);
+  };
+
+  /**
+   * 1 項目を見て表を作る。base を渡すと「変わった人だけ」（updated_at が since より後）を読み足す。
+   * 値の空の人が返れば絞り込みが効いていないと見て "none"。
+   */
+  const buildFieldIndex = async (
+    field: LineIdField,
+    fieldIndex: number,
+    base?: LineIndex
+  ): Promise<IndexOutcome> => {
     const legacy = isLegacyLineIdField(field);
-    const search = fullScanQuery(field);
-    const map = new Map<string, string>();
+    const startedScan = now();
+    const since = base ? new Date(base.refreshedAt - INCREMENTAL_OVERLAP_MS).toISOString() : null;
+    const search = since ? `${fullScanQuery(field)} AND updated_at:>'${since}'` : fullScanQuery(field);
+    const map = base ? new Map(base.map) : new Map<string, string>();
     let cursor: string | null = null;
     let pageCount = 0;
-    const began = now();
+    let seen = 0;
     try {
       while (true) {
         const json = await runQueryWithRetry(search, cursor);
@@ -254,15 +294,13 @@ export async function getMemberIdByLineId(
         }
         const nodes = json.data?.customers?.nodes ?? [];
         const pageInfo = json.data?.customers?.pageInfo;
-        if (pageCount === 0) {
-          if (nodes.length === 0) {
-            console.warn("[member-card]", search, "returned 0 customers.");
-            return { builtAt: now(), map };
-          }
-          console.info("[member-card] Full scan first page:", search, nodes.length, "customers");
+        if (pageCount === 0 && !base) {
+          if (nodes.length === 0) console.warn("[member-card]", search, "returned 0 customers.");
+          else console.info("[member-card] Full scan first page:", search, nodes.length, "customers");
         }
         for (const node of nodes) {
           if (!node) continue;
+          seen += 1;
           if (!legacy && !fieldLineId(node, fieldIndex)) {
             // 絞り込みが効いていれば値のある人だけが返る。値の空の人がいれば全顧客を見ている。
             console.warn("[member-card] Filter ignored (customer without value returned). Stop full scan:", search);
@@ -272,18 +310,22 @@ export async function getMemberIdByLineId(
           const stored = customerLineId(node, fields);
           if (stored) {
             const key = stored.toLowerCase();
-            if (!map.has(key)) map.set(key, node.id);
+            // 読み足しでは新しい値で上書きする（同じ LINE ID を別の人に付け替えたとき）。
+            if (base || !map.has(key)) map.set(key, node.id);
           }
         }
         if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) break;
         cursor = pageInfo.endCursor;
         pageCount++;
-        if (pagePauseMs > 0) await wait(pagePauseMs);
+        await paceByBudget(json);
       }
       console.info(
-        "[member-card] Index built:", fieldLabel(field), map.size, "ids,", pageCount + 1, "pages,", now() - began, "ms"
+        base ? "[member-card] Index refreshed:" : "[member-card] Index built:",
+        fieldLabel(field), map.size, "ids,", seen, "read,", pageCount + 1, "pages,", now() - startedScan, "ms"
       );
-      return { builtAt: now(), map };
+      return base
+        ? { builtAt: base.builtAt, refreshedAt: startedScan, map }
+        : { builtAt: startedScan, refreshedAt: startedScan, map };
     } catch (err) {
       if (err instanceof ThrottledExhaustedError) {
         console.warn("[member-card] Index build throttled:", fieldLabel(field));
@@ -294,16 +336,29 @@ export async function getMemberIdByLineId(
     }
   };
 
-  /** 表を返す。新しい表があればそれ、作りかけがあれば相乗り、無ければ作り始める。待ちすぎたら "timeout"。 */
-  const fieldIndexFor = async (field: LineIdField, fieldIndex: number): Promise<IndexOutcome | "timeout"> => {
+  /**
+   * 表を返す。新しい表があればそれ、作りかけがあれば相乗り、無ければ作り始める。待ちすぎたら "timeout"。
+   * 表が 15 分より古く 6 時間より新しければ、変わった人だけ読み足す（全件は見ない）。
+   * refreshIfOlderThan を渡すと、表がそれより古いときも読み足す（表にいない人が来たとき）。
+   */
+  const fieldIndexFor = async (
+    field: LineIdField,
+    fieldIndex: number,
+    refreshIfOlderThan?: number
+  ): Promise<IndexOutcome | "timeout"> => {
     const key = lineIndexKey(options.shop, field);
     const cached = lineIndexCache.get(key);
-    if (cached && now() - cached.builtAt < indexTtlMs) return cached;
+    const maxAge = refreshIfOlderThan ?? indexTtlMs;
+    if (cached && now() - cached.refreshedAt < maxAge) return cached;
 
     let build = lineIndexBuilds.get(key);
     if (!build) {
-      console.info("[member-card] Tag miss. Building index (full scan):", fieldLabel(field));
-      build = buildFieldIndex(field, fieldIndex)
+      const incremental = cached && now() - cached.builtAt < fullRebuildMs ? cached : undefined;
+      console.info(
+        incremental ? "[member-card] Refreshing index (changed customers only):" : "[member-card] Tag miss. Building index (full scan):",
+        fieldLabel(field)
+      );
+      build = buildFieldIndex(field, fieldIndex, incremental)
         .then((outcome) => {
           if (typeof outcome === "object") lineIndexCache.set(key, outcome);
           return outcome;
@@ -362,7 +417,13 @@ export async function getMemberIdByLineId(
         }
       }
 
-      const outcome = await fieldIndexFor(field, fieldIndex);
+      let outcome = await fieldIndexFor(field, fieldIndex);
+      // 表にいない人で、表が 2 分より古ければ、変わった人だけ読み足してからもう一度見る（連携したばかりの人）。
+      if (typeof outcome === "object" && !outcome.map.has(lineIdNorm) && now() - outcome.refreshedAt >= missRefreshMs) {
+        const refreshed = await fieldIndexFor(field, fieldIndex, missRefreshMs);
+        // 読み足しが失敗・時間切れでも、手元の表で「いない」と答える（全件を見た表なので固く倒す必要はない）。
+        if (typeof refreshed === "object") outcome = refreshed;
+      }
       if (outcome === "timeout") {
         console.warn("[member-card] Index not ready within", waitMs, "ms. Reply THROTTLED. sub (last4):", lineIdNorm.slice(-4));
         return { ok: false, error: "THROTTLED" };
