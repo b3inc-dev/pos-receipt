@@ -152,10 +152,28 @@ function SalesSummaryContent({data}: {data: SummaryData}) {
   const recomputeDebugLocations = recomputeDebug?.locations ?? [];
   const recomputeDebugChannels = recomputeDebug?.channels ?? [];
   const notice: { tone: "critical" | "warning"; title: string; body: string } | null = data.loadError
-    ? { tone: "critical", title: "一部を集計できませんでした", body: String(data.loadError) }
+    ? {
+        tone: "critical",
+        title: (data as { loadErrorAll?: boolean }).loadErrorAll ? String(data.loadError) : "一部を集計できませんでした",
+        body: (data as { loadErrorAll?: boolean }).loadErrorAll ? "" : String(data.loadError),
+      }
     : data.loadWarning
-      ? { tone: "warning", title: "確認してください", body: String(data.loadWarning) }
+      ? { tone: "warning", title: "まだ集計していない日があります", body: String(data.loadWarning) }
       : null;
+  // 取り直しのあとに失敗・注意の枠が出ても、「通常表示に戻す」は枠の中に出す（recompute が URL に残って取り直し続けないように）
+  const noticeResetAction =
+    notice && data.hasAccess && (data.recomputeDailyApplied || data.recomputeChannelMonthApplied)
+      ? {
+          content: "通常表示に戻す",
+          onAction: () => {
+            const next = new URLSearchParams(searchParams);
+            next.delete("recompute");
+            next.delete("recomputeChannelMonth");
+            next.delete("channelNotice");
+            setSearchParams(next);
+          },
+        }
+      : undefined;
 
   const tableRows = useMemo(() => {
     if (!data.hasAccess) return [];
@@ -302,7 +320,7 @@ function SalesSummaryContent({data}: {data: SummaryData}) {
               取り直し・プランの案内は下でそれぞれの条件のときだけ（失敗・注意があるときは出さない）。 */}
           {notice && (
             <Layout.Section>
-              <Banner tone={notice.tone} title={notice.title}>{notice.body}</Banner>
+              <Banner tone={notice.tone} title={notice.title} action={noticeResetAction}>{notice.body || null}</Banner>
             </Layout.Section>
           )}
           {!notice && data.hasAccess && data.recomputeDailyApplied && (

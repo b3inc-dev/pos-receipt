@@ -18,7 +18,7 @@ export function salesSummaryFailureReason(err: unknown): string {
   if (/\b401\b|\b403\b|access denied|Unauthorized|Forbidden/i.test(msg) || code === 401 || code === 403) {
     return "Shopify から読む権限がありませんでした";
   }
-  if (/timeout|timed out|ETIMEDOUT|ECONNRESET|5\d\d/i.test(msg)) {
+  if (/timeout|timed out|ETIMEDOUT|ECONNRESET|\b5\d\d\b/i.test(msg)) {
     return "Shopify から時間内に読めませんでした。しばらくしてから再読み込みしてください";
   }
   return "読み込めませんでした。しばらくしてから再読み込みしてください";

@@ -757,7 +757,9 @@ export async function loadAdminSalesSummary({ request }: LoaderFunctionArgs) {
       loadWarning,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "売上サマリーの読み込みに失敗しました";
+    // 画面には店の人に分かる理由を出し、中の理由はサーバーの記録に残す（UI ルール 5 章）。
+    console.warn("[sales-summary] load failed:", err instanceof Error ? err.message : err);
+    const message = `売上サマリーを読み込めませんでした。${salesSummaryFailureReason(err).replace(/^読み込めませんでした。/, "")}`;
     const today = new Date().toISOString().slice(0, 10);
     return {
       hasAccess: true,
@@ -775,6 +777,7 @@ export async function loadAdminSalesSummary({ request }: LoaderFunctionArgs) {
       rows: [] as Array<Record<string, string | number | null>>,
       channelRows: [] as Array<Record<string, string | number | null>>,
       loadError: message,
+      loadErrorAll: true,
       loadWarning: null,
     };
   }
