@@ -10,6 +10,8 @@ import { autoDiscoverChannels, computeAndCacheChannelDailySummary, getEnabledSal
 import { buildLocationDayCacheSet, getSalesSummaryPeriodMaxComputes, needsLocationDayCompute } from "../utils/salesSummaryPeriodCache.server";
 import { getLocationBudgetAmountsForDayBatch, sumLocationBudgetsForPeriodBatch } from "../utils/salesSummaryBudgetFromDb.server";
 import { sumOptionalBudgetColumn } from "../utils/salesSummaryTotals";
+import { salesSummaryFailureReason } from "../utils/salesSummaryFailureReason";
+import { isDevelopmentStore } from "../utils/devStore.server";
 import { getShopTimezoneForDaily, getCalendarDateStringInTimeZone, addCalendarDaysToIsoDate } from "../utils/shopTimezone.server";
 type AdminClient = { graphql: (query: string, opts?: { variables?: Record<string, unknown> }) => Promise<{json:()=>Promise<unknown>}> };
 type LocationRow = Awaited<ReturnType<typeof prisma.location.findMany>>[number];
@@ -86,9 +88,10 @@ async function syncActiveLocationsForSalesSummary(admin: AdminClient, shopId: st
   }
 }
 
-function toErrorMessage(err: unknown): string {
-  if (err instanceof Error && err.message) return err.message;
-  return "不明なエラー";
+/** 画面に出す理由（店の人に分かる言葉）。中の理由はサーバーの記録に残す。 */
+function toErrorMessage(err: unknown, locationName?: string): string {
+  console.warn("[sales-summary] location failed:", locationName ?? "", err instanceof Error ? err.message : err);
+  return salesSummaryFailureReason(err);
 }
 
 /** ロケーション同期警告＋一部ロケーション失敗を1本の loadError 文字列にまとめる（const 配列の TDZ を避けるため明示的に組み立てる） */
@@ -100,7 +103,7 @@ function buildLocationFailureLoadError(
   if (syncWarning) parts.push(syncWarning);
   if (failedDetails.length > 0) {
     parts.push(
-      `一部ロケーションの集計に失敗しました（${failedDetails.join(" / ")}）。`,
+      `一部のロケーションを集計できませんでした（${failedDetails.join(" / ")}）。`,
     );
   }
   return parts.length > 0 ? parts.join(" ") : null;
@@ -166,7 +169,7 @@ async function computeWithRetry(
       });
     } catch (err) {
       lastError = err;
-      const msg = toErrorMessage(err);
+      const msg = err instanceof Error ? err.message : String(err ?? "");
       if (attempt >= SALES_SUMMARY_RETRY_MAX_ATTEMPTS || !canRetrySummaryError(msg)) break;
       await sleep(SALES_SUMMARY_RETRY_BASE_DELAY_MS * attempt);
     }
@@ -312,7 +315,8 @@ export async function loadAdminSalesSummary({ request }: LoaderFunctionArgs) {
       const failedLocationErrors = new Map<string, string>();
       const today = shopCalendarToday;
       const shouldRecompute = targetDate >= today;
-      const wantDebug = forceRecomputeDaily === true;
+      // 取り直しの中身（デバッグの行）は開発ストアだけに出す（UI ルール 10 章）。
+      const wantDebug = forceRecomputeDaily === true && (await isDevelopmentStore(admin));
       const recomputeDebugLocations: Array<unknown> = [];
       const rowsRaw: Array<Awaited<ReturnType<typeof computeAndCacheDailySummary>> | null> = [];
       for (const loc of validTargetLocations) {
@@ -359,7 +363,7 @@ export async function loadAdminSalesSummary({ request }: LoaderFunctionArgs) {
           if (wantDebug && (computed as any)?.debug) recomputeDebugLocations.push(computed);
           rowsRaw.push(computed);
         } catch (err) {
-          failedLocationErrors.set(loc.name, toErrorMessage(err));
+          failedLocationErrors.set(loc.name, toErrorMessage(err, loc.name));
           rowsRaw.push(null);
         }
       }
@@ -512,7 +516,7 @@ export async function loadAdminSalesSummary({ request }: LoaderFunctionArgs) {
         await computeWithRetry(admin, shop.id, loc.shopifyLocationGid, loc.name, day);
       } catch (err) {
         if (!failedLocationErrors.has(loc.name)) {
-          failedLocationErrors.set(loc.name, toErrorMessage(err));
+          failedLocationErrors.set(loc.name, toErrorMessage(err, loc.name));
         }
       }
       budget -= 1;
@@ -753,7 +757,9 @@ export async function loadAdminSalesSummary({ request }: LoaderFunctionArgs) {
       loadWarning,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "売上サマリーの読み込みに失敗しました";
+    // 画面には店の人に分かる理由を出し、中の理由はサーバーの記録に残す（UI ルール 5 章）。
+    console.warn("[sales-summary] load failed:", err instanceof Error ? err.message : err);
+    const message = `売上サマリーを読み込めませんでした。${salesSummaryFailureReason(err).replace(/^読み込めませんでした。/, "")}`;
     const today = new Date().toISOString().slice(0, 10);
     return {
       hasAccess: true,
@@ -771,6 +777,7 @@ export async function loadAdminSalesSummary({ request }: LoaderFunctionArgs) {
       rows: [] as Array<Record<string, string | number | null>>,
       channelRows: [] as Array<Record<string, string | number | null>>,
       loadError: message,
+      loadErrorAll: true,
       loadWarning: null,
     };
   }
