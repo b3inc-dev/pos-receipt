@@ -158,7 +158,7 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
     assert.equal(refreshes(), 1);
   });
 
-  it("15 分後の読み足しが失敗しても、手元の表で答える", async () => {
+  it("15 分後の読み足しが失敗しても、表にいる人は手元の表で答える。表にいない人は「見つからない」と言わずに API_ERROR", async () => {
     let clock = 1_000_000;
     const now = () => clock;
     const ok = fakeAdmin([[customer(1, "Uaaa")]]);
@@ -168,7 +168,20 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
     const r = await getMemberIdByLineId(broken.admin, "Uaaa", { ...base, now });
     assert.equal(r.ok && r.memberId, "M1");
     const miss = await getMemberIdByLineId(broken.admin, "Uzzz", { ...base, now });
-    assert.deepEqual(miss, { ok: false, error: "CUSTOMER_NOT_FOUND" });
+    assert.deepEqual(miss, { ok: false, error: "API_ERROR" });
+  });
+
+  it("表にいない人: 2 分後の読み足しが失敗したら「見つからない」と言わずに API_ERROR。直れば見つかる", async () => {
+    let clock = 1_000_000;
+    const now = () => clock;
+    const ok = fakeAdmin([[customer(1, "Uaaa")]]);
+    await getMemberIdByLineId(ok.admin, "Uaaa", { ...base, now });
+    clock += 2 * 60 * 1000 + 1;
+    const broken = fakeAdmin([[customer(1, "Uaaa")]], { scanError: new Error("Received an error response (502 Bad Gateway)") });
+    assert.deepEqual(await getMemberIdByLineId(broken.admin, "Unew", { ...base, now }), { ok: false, error: "API_ERROR" });
+    const fixed = fakeAdmin([[customer(1, "Uaaa")]], { updated: [customer(7, "Unew")] });
+    const r = await getMemberIdByLineId(fixed.admin, "Unew", { ...base, now });
+    assert.equal(r.ok && r.memberId, "M7");
   });
 
   it("表づくりは枠が半分を切ったら、戻るまで待つ（最大 10 秒）", async () => {

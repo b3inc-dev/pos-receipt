@@ -405,8 +405,16 @@ export async function getMemberIdByLineId(
     // ほかの項目は、定義で絞り込みが効く（adminFilterable が FILTERABLE）と確かめられたときだけ見る。
     // 定義が無い・絞り込みがオフの項目は「確かめた。見ない」として次の項目へ進む。
     // その項目を見られなかったときは、後の項目へ進まずに API_ERROR を返す（固く倒す。レビュー #36 の P2-1）。
+    // 古い表で答えた・読み足しに失敗した項目で見つからなかったときの返し方。
+    // 連携したばかりの人がまだ表にいないだけかもしれないので、最後まで見つからなければ「見つからない」とは言わない。
+    let unsureMiss: "THROTTLED" | "API_ERROR" | null = null;
+    const noteUnsure = (reason: string) => {
+      const next = reason === "failed" ? "API_ERROR" : "THROTTLED";
+      if (unsureMiss !== "API_ERROR") unsureMiss = next;
+    };
     for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex += 1) {
       const field = fields[fieldIndex];
+      let staleReason: string | null = null;
       if (!isLegacyLineIdField(field)) {
         const state = await lineFieldFilterState(admin, options.shop, field, now(), { sleep: wait });
         if (state !== "usable") {
@@ -426,14 +434,20 @@ export async function getMemberIdByLineId(
         const stale = lineIndexCache.get(lineIndexKey(options.shop, field));
         if (stale) {
           console.warn("[member-card] Index refresh not available (", outcome, "). Using previous index:", fieldLabel(field));
+          staleReason = outcome;
           outcome = stale;
         }
       }
       // 表にいない人で、表が 2 分より古ければ、変わった人だけ読み足してからもう一度見る（連携したばかりの人）。
       if (typeof outcome === "object" && !outcome.map.has(lineIdNorm) && now() - outcome.refreshedAt >= missRefreshMs) {
         const refreshed = await fieldIndexFor(field, fieldIndex, missRefreshMs);
-        // 読み足しが失敗・時間切れでも、手元の表で「いない」と答える（全件を見た表なので固く倒す必要はない）。
-        if (typeof refreshed === "object") outcome = refreshed;
+        if (typeof refreshed === "object") {
+          outcome = refreshed;
+          staleReason = null;
+        } else if (refreshed !== "none") {
+          // 読み足しが失敗・時間切れ。手元の表にいなくても、連携したばかりの人かもしれない。
+          staleReason = refreshed;
+        }
       }
       if (outcome === "timeout") {
         console.warn("[member-card] Index not ready within", waitMs, "ms. Reply THROTTLED. sub (last4):", lineIdNorm.slice(-4));
@@ -448,7 +462,10 @@ export async function getMemberIdByLineId(
       if (outcome === "none") continue;
 
       const customerGid = outcome.map.get(lineIdNorm);
-      if (!customerGid) continue;
+      if (!customerGid) {
+        if (staleReason) noteUnsure(staleReason);
+        continue;
+      }
       const numericId = numericCustomerId(customerGid);
       if (!numericId) continue;
 
@@ -476,6 +493,10 @@ export async function getMemberIdByLineId(
         .catch((e) => console.warn("[member-card] tagsAdd failed:", e));
 
       return buildMemberResult(node);
+    }
+    if (unsureMiss) {
+      console.warn("[member-card] Not in index and refresh not available. Reply", unsureMiss, "sub (last4):", lineIdNorm.slice(-4));
+      return { ok: false, error: unsureMiss };
     }
     console.warn("[member-card] No match found. sub (last4):", lineIdNorm.slice(-4));
     return { ok: false, error: "CUSTOMER_NOT_FOUND" };
