@@ -50,6 +50,7 @@ function fakeAdmin(
         const pool = [...(opts.updated ?? []), ...all];
         body = { data: { customers: { nodes: pool.filter((n) => n.id === id).slice(0, 1), pageInfo: { hasNextPage: false } } } };
       } else if (search.includes(" AND updated_at:>")) {
+        if (opts.scanError) throw opts.scanError;
         body = { data: { customers: { nodes: opts.updated ?? [], pageInfo: { hasNextPage: false, endCursor: null } } } };
       } else if (search.startsWith("metafields.")) {
         if (opts.scanGate) await opts.scanGate;
@@ -155,6 +156,19 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
     const r = await getMemberIdByLineId(admin, "Unew", { ...base, now });
     assert.equal(r.ok && r.memberId, "M7");
     assert.equal(refreshes(), 1);
+  });
+
+  it("15 分後の読み足しが失敗しても、手元の表で答える", async () => {
+    let clock = 1_000_000;
+    const now = () => clock;
+    const ok = fakeAdmin([[customer(1, "Uaaa")]]);
+    await getMemberIdByLineId(ok.admin, "Uaaa", { ...base, now });
+    clock += 15 * 60 * 1000 + 1;
+    const broken = fakeAdmin([[customer(1, "Uaaa")]], { scanError: new Error("Received an error response (502 Bad Gateway)") });
+    const r = await getMemberIdByLineId(broken.admin, "Uaaa", { ...base, now });
+    assert.equal(r.ok && r.memberId, "M1");
+    const miss = await getMemberIdByLineId(broken.admin, "Uzzz", { ...base, now });
+    assert.deepEqual(miss, { ok: false, error: "CUSTOMER_NOT_FOUND" });
   });
 
   it("表づくりは枠が半分を切ったら、戻るまで待つ（最大 10 秒）", async () => {

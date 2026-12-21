@@ -155,8 +155,8 @@ export const MEMBER_CARD_MISS_REFRESH_MS = 2 * 60 * 1000;
 const INCREMENTAL_OVERLAP_MS = 10 * 60 * 1000;
 /** 表づくりは Shopify の枠がこの割合より少なくなったら、戻るまで待つ（精算・売上サマリーの分を残す）。 */
 export const MEMBER_CARD_BUDGET_FLOOR = 0.5;
-/** 枠が戻るのを 1 回で待つ上限。 */
-const BUDGET_WAIT_CAP_MS = 10 * 1000;
+/** 枠が戻るのを 1 回で待つ上限（restoreRate から床まで戻る時間を計算して待つ。ふつうは 10 秒以内）。 */
+const BUDGET_WAIT_CAP_MS = 30 * 1000;
 /** 1 回の問い合わせが表を待つ時間。過ぎたら「混雑」を返す。 */
 export const MEMBER_CARD_WAIT_MS = 25 * 1000;
 /** 表づくりでページの間に置く最小の間。枠が減っていればもっと待つ（paceByBudget）。 */
@@ -310,7 +310,9 @@ export async function getMemberIdByLineId(
           const stored = customerLineId(node, fields);
           if (stored) {
             const key = stored.toLowerCase();
-            // 読み足しでは新しい値で上書きする（同じ LINE ID を別の人に付け替えたとき）。
+            // 同じ LINE ID が 2 人にあるとき: 全件では先に返った人（Shopify の並び順で先の人）を残し、
+            // 読み足しでは新しく変わった人で上書きする（LINE の連携を別の人に付け替えたときに新しい人を出す）。
+            // 前の 1 人ずつ全件を見る作りも、先に見つけた人を返していた。
             if (base || !map.has(key)) map.set(key, node.id);
           }
         }
@@ -418,6 +420,15 @@ export async function getMemberIdByLineId(
       }
 
       let outcome = await fieldIndexFor(field, fieldIndex);
+      // 15 分・6 時間を過ぎた読み足し・見直しが失敗・枠切れ・時間切れでも、手元に表があればそれで答える
+      // （全件を見た表なので「いない」も言える。初めての表づくりのときだけ下で混雑・エラーを返す）。
+      if (typeof outcome !== "object" && outcome !== "none") {
+        const stale = lineIndexCache.get(lineIndexKey(options.shop, field));
+        if (stale) {
+          console.warn("[member-card] Index refresh not available (", outcome, "). Using previous index:", fieldLabel(field));
+          outcome = stale;
+        }
+      }
       // 表にいない人で、表が 2 分より古ければ、変わった人だけ読み足してからもう一度見る（連携したばかりの人）。
       if (typeof outcome === "object" && !outcome.map.has(lineIdNorm) && now() - outcome.refreshedAt >= missRefreshMs) {
         const refreshed = await fieldIndexFor(field, fieldIndex, missRefreshMs);
