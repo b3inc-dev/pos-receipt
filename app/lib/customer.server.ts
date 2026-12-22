@@ -405,13 +405,10 @@ export async function getMemberIdByLineId(
     // ほかの項目は、定義で絞り込みが効く（adminFilterable が FILTERABLE）と確かめられたときだけ見る。
     // 定義が無い・絞り込みがオフの項目は「確かめた。見ない」として次の項目へ進む。
     // その項目を見られなかったときは、後の項目へ進まずに API_ERROR を返す（固く倒す。レビュー #36 の P2-1）。
-    // 古い表で答えた・読み足しに失敗した項目で見つからなかったときの返し方。
-    // 連携したばかりの人がまだ表にいないだけかもしれないので、最後まで見つからなければ「見つからない」とは言わない。
-    let unsureMiss: "THROTTLED" | "API_ERROR" | null = null;
-    const noteUnsure = (reason: string) => {
-      const next = reason === "failed" ? "API_ERROR" : "THROTTLED";
-      if (unsureMiss !== "API_ERROR") unsureMiss = next;
-    };
+    // 古い表で答えた・読み足しに失敗した項目で見つからなかったか。
+    // 連携したばかりの人がまだ表にいないだけかもしれないので、最後まで見つからなければ「見つからない」とは言わず、
+    // 一時的なこととして THROTTLED（503・「しばらくしてから」）を返す（502 などの失敗も同じ。#183 見直し P3①）。
+    let unsureMiss = false;
     for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex += 1) {
       const field = fields[fieldIndex];
       let staleReason: string | null = null;
@@ -439,7 +436,13 @@ export async function getMemberIdByLineId(
         }
       }
       // 表にいない人で、表が 2 分より古ければ、変わった人だけ読み足してからもう一度見る（連携したばかりの人）。
-      if (typeof outcome === "object" && !outcome.map.has(lineIdNorm) && now() - outcome.refreshedAt >= missRefreshMs) {
+      // この問い合わせで読み足しがもう失敗していたら、もう一度は読まない（障害の間に読みが 2 倍にならないように。#183 見直し P3②）。
+      if (
+        typeof outcome === "object" &&
+        !staleReason &&
+        !outcome.map.has(lineIdNorm) &&
+        now() - outcome.refreshedAt >= missRefreshMs
+      ) {
         const refreshed = await fieldIndexFor(field, fieldIndex, missRefreshMs);
         if (typeof refreshed === "object") {
           outcome = refreshed;
@@ -463,7 +466,7 @@ export async function getMemberIdByLineId(
 
       const customerGid = outcome.map.get(lineIdNorm);
       if (!customerGid) {
-        if (staleReason) noteUnsure(staleReason);
+        if (staleReason) unsureMiss = true;
         continue;
       }
       const numericId = numericCustomerId(customerGid);
@@ -495,8 +498,8 @@ export async function getMemberIdByLineId(
       return buildMemberResult(node);
     }
     if (unsureMiss) {
-      console.warn("[member-card] Not in index and refresh not available. Reply", unsureMiss, "sub (last4):", lineIdNorm.slice(-4));
-      return { ok: false, error: unsureMiss };
+      console.warn("[member-card] Not in index and refresh not available. Reply THROTTLED. sub (last4):", lineIdNorm.slice(-4));
+      return { ok: false, error: "THROTTLED" };
     }
     console.warn("[member-card] No match found. sub (last4):", lineIdNorm.slice(-4));
     return { ok: false, error: "CUSTOMER_NOT_FOUND" };
