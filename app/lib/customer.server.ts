@@ -161,6 +161,12 @@ const BUDGET_WAIT_CAP_MS = 30 * 1000;
 export const MEMBER_CARD_WAIT_MS = 25 * 1000;
 /** 表づくりでページの間に置く最小の間。枠が減っていればもっと待つ（paceByBudget）。 */
 export const MEMBER_CARD_PAGE_PAUSE_MS = 300;
+/**
+ * 表づくりの途中で Shopify の鍵を取り直す間隔。
+ * 鍵（offline token）は 1 時間で切れ、問い合わせの始めに受け取った鍵は「あと 5 分以上ある」ことしか保証されない。
+ * 枠を半分に保つと全件は 25 分以上かかることがあり、12/22 18:58 に途中で 401 になって表ができなかった。
+ */
+export const MEMBER_CARD_ADMIN_REFRESH_MS = 3 * 60 * 1000;
 
 /** builtAt = 全件を見終えた時刻、refreshedAt = 最後に読み足した（または全件を見た）時刻。 */
 type LineIndex = { builtAt: number; refreshedAt: number; map: Map<string, string> };
@@ -211,6 +217,9 @@ export async function getMemberIdByLineId(
     indexTtlMs?: number;
     fullRebuildMs?: number;
     missRefreshMs?: number;
+    /** 表づくりの途中で鍵を取り直すための関数（route では unauthenticated.admin(shop)）。無ければ admin を使い続ける。 */
+    freshAdmin?: () => Promise<Pick<AdminApiContext, "graphql">>;
+    adminRefreshMs?: number;
   } = {}
 ): Promise<GetMemberIdResponse> {
   if (!lineUserId?.trim()) {
@@ -225,6 +234,7 @@ export async function getMemberIdByLineId(
   const indexTtlMs = options.indexTtlMs ?? MEMBER_CARD_INDEX_TTL_MS;
   const fullRebuildMs = options.fullRebuildMs ?? MEMBER_CARD_FULL_REBUILD_MS;
   const missRefreshMs = options.missRefreshMs ?? MEMBER_CARD_MISS_REFRESH_MS;
+  const adminRefreshMs = options.adminRefreshMs ?? MEMBER_CARD_ADMIN_REFRESH_MS;
   const query = customersQuery(fields);
   const lineVariables = lineFieldSelections(fields).variables;
   const lineIdNorm = lineUserId.trim().toLowerCase();
@@ -245,9 +255,14 @@ export async function getMemberIdByLineId(
   };
 
   /** 検索。Throttled は待ってやり直し（2s → 4s → 8s → 16s）、使い切ったら ThrottledExhaustedError を投げる。 */
-  const runQueryWithRetry = (search: string, after: string | null, deadlineAt?: number): Promise<CustomersJson> =>
+  const runQueryWithRetry = (
+    search: string,
+    after: string | null,
+    deadlineAt?: number,
+    client: Pick<AdminApiContext, "graphql"> = admin
+  ): Promise<CustomersJson> =>
     adminGraphqlWithRetry<CustomersJson>(
-      admin as unknown as AdminGraphqlClient,
+      client as unknown as AdminGraphqlClient,
       query,
       { variables: { query: search, first: FIRST_PAGE, after, ...lineVariables } },
       "member-card customers",
@@ -284,9 +299,23 @@ export async function getMemberIdByLineId(
     let cursor: string | null = null;
     let pageCount = 0;
     let seen = 0;
+    // 長い表づくりの間に鍵が切れないよう、一定の間隔で取り直す（取り直しに失敗したら今の鍵で続ける）。
+    let scanAdmin = admin;
+    let adminAt = startedScan;
+    const currentAdmin = async () => {
+      if (options.freshAdmin && now() - adminAt >= adminRefreshMs) {
+        try {
+          scanAdmin = await options.freshAdmin();
+          adminAt = now();
+        } catch (err) {
+          console.warn("[member-card] Could not refresh admin during index build:", err instanceof Error ? err.message : err);
+        }
+      }
+      return scanAdmin;
+    };
     try {
       while (true) {
-        const json = await runQueryWithRetry(search, cursor);
+        const json = await runQueryWithRetry(search, cursor, undefined, await currentAdmin());
         if (json.errors?.length) {
           // 本文で errors を返す client のとき（@shopify/shopify-api は投げるので下の catch に来る）。
           console.error("Customer query errors:", search, json.errors);
