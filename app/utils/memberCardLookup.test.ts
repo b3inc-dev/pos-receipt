@@ -158,7 +158,7 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
     assert.equal(refreshes(), 1);
   });
 
-  it("15 分後の読み足しが失敗しても、手元の表で答える", async () => {
+  it("15 分後の読み足しが失敗しても、表にいる人は手元の表で答える。表にいない人は「見つからない」と言わずに混雑。読み足しは 1 回だけ", async () => {
     let clock = 1_000_000;
     const now = () => clock;
     const ok = fakeAdmin([[customer(1, "Uaaa")]]);
@@ -167,8 +167,71 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
     const broken = fakeAdmin([[customer(1, "Uaaa")]], { scanError: new Error("Received an error response (502 Bad Gateway)") });
     const r = await getMemberIdByLineId(broken.admin, "Uaaa", { ...base, now });
     assert.equal(r.ok && r.memberId, "M1");
+    const before = broken.refreshes();
     const miss = await getMemberIdByLineId(broken.admin, "Uzzz", { ...base, now });
-    assert.deepEqual(miss, { ok: false, error: "CUSTOMER_NOT_FOUND" });
+    assert.deepEqual(miss, { ok: false, error: "THROTTLED" });
+    assert.equal(broken.refreshes() - before, 1);
+  });
+
+  it("表にいない人: 2 分後の読み足しが失敗したら「見つからない」と言わずに混雑。直れば見つかる", async () => {
+    let clock = 1_000_000;
+    const now = () => clock;
+    const ok = fakeAdmin([[customer(1, "Uaaa")]]);
+    await getMemberIdByLineId(ok.admin, "Uaaa", { ...base, now });
+    clock += 2 * 60 * 1000 + 1;
+    const broken = fakeAdmin([[customer(1, "Uaaa")]], { scanError: new Error("Received an error response (502 Bad Gateway)") });
+    assert.deepEqual(await getMemberIdByLineId(broken.admin, "Unew", { ...base, now }), { ok: false, error: "THROTTLED" });
+    const fixed = fakeAdmin([[customer(1, "Uaaa")]], { updated: [customer(7, "Unew")] });
+    const r = await getMemberIdByLineId(fixed.admin, "Unew", { ...base, now });
+    assert.equal(r.ok && r.memberId, "M7");
+  });
+
+  it("長い表づくりは途中で鍵を取り直し、取り直した後のページは新しい鍵で読む", async () => {
+    let clock = 1_000_000;
+    const now = () => clock;
+    const pages = [[customer(1, "Ua")], [customer(2, "Ub")], [customer(3, "Uc")], [customer(4, "Ud")]];
+    const oldAdmin = fakeAdmin(pages);
+    const newAdmin = fakeAdmin(pages);
+    let fresh = 0;
+    const r = await getMemberIdByLineId(oldAdmin.admin, "Ud", {
+      ...base,
+      now,
+      waitMs: 60 * 60 * 1000,
+      sleep: async () => {
+        clock += 2 * 60 * 1000;
+      },
+      pagePauseMs: 1,
+      adminRefreshMs: 3 * 60 * 1000,
+      freshAdmin: async () => {
+        fresh += 1;
+        return newAdmin.admin;
+      },
+    });
+    assert.equal(r.ok && r.memberId, "M4");
+    assert.ok(fresh >= 1);
+    assert.equal(oldAdmin.scans() + newAdmin.scans(), 4);
+    assert.ok(newAdmin.scans() >= 2);
+  });
+
+  it("鍵の取り直しに失敗しても、今の鍵で表づくりを続ける", async () => {
+    let clock = 1_000_000;
+    const now = () => clock;
+    const pages = [[customer(1, "Ua")], [customer(2, "Ub")], [customer(3, "Uc")]];
+    const { admin, scans } = fakeAdmin(pages);
+    const r = await getMemberIdByLineId(admin, "Uc", {
+      ...base,
+      now,
+      waitMs: 60 * 60 * 1000,
+      sleep: async () => {
+        clock += 4 * 60 * 1000;
+      },
+      pagePauseMs: 1,
+      freshAdmin: async () => {
+        throw new Error("session not found");
+      },
+    });
+    assert.equal(r.ok && r.memberId, "M3");
+    assert.equal(scans(), 3);
   });
 
   it("表づくりは枠が半分を切ったら、戻るまで待つ（最大 10 秒）", async () => {

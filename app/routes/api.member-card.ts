@@ -99,7 +99,11 @@ export async function action({ request }: ActionFunctionArgs) {
   // 以前は店ごとに 1 列に並べていたが、全件を見る人（約 8 分）の後ろでタグで見つかる人まで数十分待ち、
   // 待つ間に Shopify の鍵が切れて 401 でまとめて失敗した（2026-12-19）。
   // 全件を見るのは getMemberIdByLineId の中で同時に 1 回にまとめたので、ここでは並べない。
-  const memberResult: GetMemberIdResponse = await getMemberIdByLineId(admin, verifyResult.sub, { shop });
+  const memberResult: GetMemberIdResponse = await getMemberIdByLineId(admin, verifyResult.sub, {
+    shop,
+    // 表づくりは 25 分以上かかることがあるので、途中で鍵を取り直す（12/22 の途中 401）。
+    freshAdmin: async () => (await unauthenticated.admin(shop)).admin,
+  });
 
   if (!memberResult.ok) {
     const status =
