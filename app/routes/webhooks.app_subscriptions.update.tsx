@@ -4,6 +4,7 @@
  * 解約しても planCode が pro のまま残り、Pro の機能が無料で使えていた（#185 見直し P3）。
  *
  * - 有効な契約が無ければ planCode を null（契約なし）にする
+ * - 応答に errors がある・契約の一覧を読めないときは何も変えない（200 を返す）
  * - 自社用（inhouse）は課金しないので何もしない
  */
 import type { ActionFunctionArgs } from "react-router";
@@ -11,7 +12,7 @@ import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { BILLING_PLANS, isInhouseMode } from "../utils/planFeatures.server";
 import { isDevelopmentStore } from "../utils/devStore.server";
-import { planFromActiveSubscriptions } from "../utils/planChoice";
+import { planFromActiveSubscriptions, readActiveSubscriptions } from "../utils/planChoice";
 
 const ACTIVE_SUBSCRIPTIONS_QUERY = `#graphql
   query SubscriptionWebhookActive {
@@ -35,14 +36,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (!admin) return new Response();
   try {
     const res = await admin.graphql(ACTIVE_SUBSCRIPTIONS_QUERY);
-    const json = (await res.json()) as {
-      data?: {
-        currentAppInstallation?: {
-          activeSubscriptions?: Array<{ name?: string | null; status?: string | null; test?: boolean | null }>;
-        } | null;
-      } | null;
-    };
-    const subs = json.data?.currentAppInstallation?.activeSubscriptions ?? [];
+    const subs = readActiveSubscriptions(await res.json());
+    // errors がある・読めないときは「契約なし」にしない（払っている店が Pro を失わないように）
+    if (subs === null) {
+      console.warn("[webhooks.app_subscriptions.update] activeSubscriptions を読めなかったので変えない", shop);
+      return new Response();
+    }
     const devStore = await isDevelopmentStore(admin);
     const plan = planFromActiveSubscriptions(
       subs,

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { billingTestCharge, confirmedPlanFromSubscriptions, planFromActiveSubscriptions, planPageMode } from "./planChoice";
+import { billingTestCharge, confirmedPlanFromSubscriptions, planFromActiveSubscriptions, planPageMode, readActiveSubscriptions } from "./planChoice";
 
 describe("planPageMode", () => {
   it("自社用はプランを選べない", () => {
@@ -99,5 +99,29 @@ describe("planFromActiveSubscriptions", () => {
       planFromActiveSubscriptions([{ name: "Proプラン", status: "ACTIVE", test: true }], names, { devStore: true }),
       "pro"
     );
+  });
+});
+
+describe("readActiveSubscriptions（#186 見直し P2）", () => {
+  it("errors があり data が null なら null（契約なしにしない）", () => {
+    assert.equal(readActiveSubscriptions({ errors: [{ message: "Throttled" }], data: null }), null);
+  });
+  it("errors があれば data があっても null", () => {
+    assert.equal(
+      readActiveSubscriptions({ errors: [{ message: "x" }], data: { currentAppInstallation: { activeSubscriptions: [] } } }),
+      null
+    );
+  });
+  it("currentAppInstallation が無ければ null", () => {
+    assert.equal(readActiveSubscriptions({ data: { currentAppInstallation: null } }), null);
+    assert.equal(readActiveSubscriptions({ data: {} }), null);
+    assert.equal(readActiveSubscriptions(null), null);
+  });
+  it("一覧が空なら []（本当に契約なし）", () => {
+    assert.deepEqual(readActiveSubscriptions({ data: { currentAppInstallation: { activeSubscriptions: [] } } }), []);
+  });
+  it("一覧があればそのまま返す", () => {
+    const subs = [{ name: "Pro", status: "ACTIVE", test: false }];
+    assert.deepEqual(readActiveSubscriptions({ data: { currentAppInstallation: { activeSubscriptions: subs } } }), subs);
   });
 });

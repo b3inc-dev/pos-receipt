@@ -70,3 +70,21 @@ export function planFromActiveSubscriptions(
   if (counted.some((s) => s?.name === planNames.lite)) return "lite";
   return null;
 }
+
+export type ActiveSubscriptionRow = { name?: string | null; status?: string | null; test?: boolean | null };
+
+/**
+ * activeSubscriptions の応答から契約の一覧を取り出す。
+ * GraphQL の errors がある・data が無い・currentAppInstallation が無い・一覧が配列でないときは null
+ * （「読めなかった」。契約なしの [] とは分ける。null のときはプランを変えない — #186 見直し P2）。
+ */
+export function readActiveSubscriptions(json: unknown): ActiveSubscriptionRow[] | null {
+  if (!json || typeof json !== "object") return null;
+  const j = json as {
+    errors?: unknown;
+    data?: { currentAppInstallation?: { activeSubscriptions?: unknown } | null } | null;
+  };
+  if (Array.isArray(j.errors) ? j.errors.length > 0 : j.errors != null) return null;
+  const subs = j.data?.currentAppInstallation?.activeSubscriptions;
+  return Array.isArray(subs) ? (subs as ActiveSubscriptionRow[]) : null;
+}
