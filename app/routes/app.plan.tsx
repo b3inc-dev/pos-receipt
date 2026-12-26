@@ -35,7 +35,7 @@ import {
 } from "../utils/planFeatures.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
 import { isDevelopmentStore } from "../utils/devStore.server";
-import { billingTestCharge, planPageMode } from "../utils/planChoice";
+import { billingTestCharge, planPageMode, remainingTrialDays } from "../utils/planChoice";
 
 const SUBSCRIPTION_QUERY = `#graphql
   query CurrentSubscription {
@@ -46,6 +46,39 @@ const SUBSCRIPTION_QUERY = `#graphql
     }
   }
 `;
+
+// 無料期間の残りを数えるため、これまでの契約（解約・期限切れも含む）を読む
+const ALL_SUBSCRIPTIONS_QUERY = `#graphql
+  query AllSubscriptionsForTrial {
+    currentAppInstallation {
+      allSubscriptions(first: 50, sortKey: CREATED_AT) {
+        nodes { status createdAt }
+      }
+    }
+  }
+`;
+
+type AdminGraphqlClient = { graphql: (query: string) => Promise<Response> };
+
+/** 残りの無料日数。読めないときは null（課金を作らない）。 */
+async function loadRemainingTrialDays(admin: AdminGraphqlClient): Promise<number | null> {
+  try {
+    const res = await admin.graphql(ALL_SUBSCRIPTIONS_QUERY);
+    const json = (await res.json()) as {
+      errors?: unknown;
+      data?: {
+        currentAppInstallation?: {
+          allSubscriptions?: { nodes?: Array<{ status?: string | null; createdAt?: string | null }> } | null;
+        } | null;
+      } | null;
+    };
+    const nodes = json.data?.currentAppInstallation?.allSubscriptions?.nodes;
+    if (json.errors || !Array.isArray(nodes)) return null;
+    return remainingTrialDays(nodes, new Date(), BILLING_TRIAL_DAYS);
+  } catch {
+    return null;
+  }
+}
 
 const APP_SUBSCRIPTION_CREATE = `#graphql
   mutation AppSubscriptionCreate(
@@ -86,6 +119,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       activeSubscriptions = json.data?.currentAppInstallation?.activeSubscriptions ?? [];
     } catch {}
   }
+  // 画面に出す無料期間（プランを変えても付き直らない。読めないときは日数を出さない）
+  const trialDaysLeft = mode.canChoosePlan ? await loadRemainingTrialDays(admin) : null;
 
   const planCode = shop.planCode === "standard" ? "lite" : (shop.planCode ?? "lite");
   return {
@@ -105,10 +140,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
     liteFeatures: PLAN_FEATURES.lite,
     proFeatures: PLAN_FEATURES.pro,
     trialDays: BILLING_TRIAL_DAYS,
+    trialDaysLeft,
     extraLocationPriceUsd: EXTRA_LOCATION_PRICE_USD,
     extraLocationUsageBillingEnabled: EXTRA_LOCATION_USAGE_BILLING_ENABLED,
     memberCardEnabled: isInhouseMode(),
   };
+}
+
+/** 料金プランの説明に入れる無料期間の文。プランを変えても付き直らない（T さんの決定 12/26 18:13）。 */
+function trialText(total: number, left: number | null): string {
+  if (left === null || left >= total) return `はじめの ${total} 日間は無料です。`;
+  if (left > 0) return `無料期間は残り ${left} 日です（プランを変えても日数は戻りません）。`;
+  return "無料期間は終わっています。";
 }
 
 // ── Action（サブスクリプション作成 → confirmationUrl へリダイレクト） ──────────
@@ -119,6 +162,19 @@ export async function action({ request }: ActionFunctionArgs) {
 
   if (isInhouseMode()) {
     return { ok: false, error: "自社用モードでは課金不要です" };
+  }
+
+  // 画面でボタンを出していない店（全機能を無料で使える店）から送られてきても課金を作らない（#185 見直し P3）
+  const fullAccess = await getFullAccess(admin, session);
+  const devStore = await isDevelopmentStore(admin);
+  if (!planPageMode({ inhouse: false, fullAccess, devStore }).canChoosePlan) {
+    return { ok: false, error: "このストアでは、プランを選ばなくてもすべての機能を使えます" };
+  }
+
+  // 無料期間は残りの日数だけ（T さんの決定 12/26 18:13）。読めないときは課金を作らない
+  const trialDaysLeft = await loadRemainingTrialDays(admin);
+  if (trialDaysLeft === null) {
+    return { ok: false, error: "契約の情報を読み込めませんでした。少し待ってから、もう一度お試しください" };
   }
 
   const formData = await request.formData();
@@ -133,9 +189,9 @@ export async function action({ request }: ActionFunctionArgs) {
       name: planConfig.name,
       returnUrl,
       // 開発ストアは必ずテスト課金（請求されない）。ふつうの店は今までどおり
-      test: billingTestCharge({ devStore: await isDevelopmentStore(admin), nodeEnv: process.env.NODE_ENV }),
-      // 無料期間 14 日（T さんの決定 12/26 15:57）
-      trialDays: BILLING_TRIAL_DAYS,
+      test: billingTestCharge({ devStore, nodeEnv: process.env.NODE_ENV }),
+      // 無料期間 14 日（T さんの決定 12/26 15:57）。最初の契約からの残りの日数だけ。0 なら付けない
+      ...(trialDaysLeft > 0 ? { trialDays: trialDaysLeft } : {}),
       lineItems: [
         {
           plan: {
@@ -192,6 +248,7 @@ export default function PlanPage() {
     liteFeatures,
     proFeatures,
     trialDays,
+    trialDaysLeft,
     extraLocationPriceUsd,
     extraLocationUsageBillingEnabled,
     memberCardEnabled,
@@ -264,7 +321,7 @@ export default function PlanPage() {
           description={
             extraLocationUsageBillingEnabled
               ? `Lite は${litePlan.maxLocations}ロケーションまで、Pro は${proPlan.maxLocations}ロケーションまで。追加ロケーションは1件あたり $${extraLocationPriceUsd}/月です。`
-              : `月額の定額です。はじめの ${trialDays} 日間は無料です。Shopify の請求にまとめてお支払いいただきます。`
+              : `月額の定額です。${trialText(trialDays, trialDaysLeft)}Shopify の請求にまとめてお支払いいただきます。`
           }
         >
           <BlockStack gap="400">
