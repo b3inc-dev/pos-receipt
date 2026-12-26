@@ -54,7 +54,14 @@ import {
   totalFromPayBuckets,
   type GasAggregateAttributionOpts,
 } from "./settlementAggregatePure.server";
-import { extractLocationNumericId, locationGidMatches } from "./refundAggregationPure.server";
+import {
+  extractLocationNumericId,
+  fillPosDeviceRefundLocations,
+  locationGidMatches,
+  mergePosDeviceTxExtras,
+  orderHasRefundWithoutLocation,
+  type PosDeviceTxExtra,
+} from "./refundAggregationPure.server";
 import {
   buildSettlementDateShiftPlan,
   type SettlementDateShiftPlan,
@@ -295,6 +302,8 @@ interface ShopifyTransaction {
   /** GAS normalizeGatewayLabel の formatted 側 */
   formattedGateway?: string | null;
   location?: { id: string } | null;
+  /** POS 端末（POS の注文のキャンセルは location が無く device だけ付く） */
+  device?: { id: string } | null;
 }
 
 interface ShopifyRefundTransaction {
@@ -304,6 +313,8 @@ interface ShopifyRefundTransaction {
   formattedGateway?: string | null;
   amountSet: { shopMoney: { amount: string; currencyCode: string } };
   location?: { id: string } | null;
+  device?: { id: string } | null;
+  parentTransaction?: { id: string; location?: { id: string } | null } | null;
 }
 
 interface ShopifyRefund {
@@ -557,6 +568,7 @@ async function fetchAllOrders(
       { variables: { first: 100, after: cursor, query, sortKey } },
       "settlementOrders",
     );
+    if (!cursor) logRequestedQueryCost("settlementOrders", json);
     readOrdersPageOrThrow(json, "settlementOrders");
 
     const nodes = json.data?.orders?.nodes ?? [];
@@ -589,7 +601,76 @@ async function fetchAllOrders(
     if (hasNextPage) await sleep(GRAPHQL_PAGE_DELAY_MS);
   }
 
-  return orders;
+  // POS 端末の返金でロケーションが付かないもの（POS の注文のキャンセル）は販売した店にする。
+  // settlementOrders には項目を足さない（#187 で 1 回のコストが 1136 になり上限 1000 を超えた）。
+  // ロケーションの無い返金がある注文だけ、別の小さい問い合わせで端末（device）を読み足す。
+  return fillPosDeviceRefundLocationsForOrders(admin, orders);
+}
+
+/** 返金 TX の端末を読み足す問い合わせ（元の決済 parentTransaction は settlementOrders で読んでいる）（1 回に読む注文の数は POS_DEVICE_LOOKUP_CHUNK） */
+const ORDER_REFUND_DEVICES_QUERY = `#graphql
+  query OrderRefundDevices($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Order {
+        id
+        transactions(first: 50) {
+          id
+          device { id }
+        }
+      }
+    }
+  }
+`;
+
+/**
+ * 1 回に読む注文の数。1 件ずつにして、本番で動いている refundAggregationOrder（1 注文の
+ * transactions(first: 50) に device・parentTransaction.location まで読む）より必ず軽くする。
+ * 対象は POS の注文（retailLocation あり）でロケーションの無い返金があるものだけなので、1 日に数件の想定。
+ */
+export const POS_DEVICE_LOOKUP_CHUNK = 1;
+
+/**
+ * Shopify が返す 1 回の問い合わせの重さ（requestedQueryCost）をログに出す。上限は 1000。
+ * 800 を超えたら warn（#187 で 1136 になり精算・売上サマリーが全部失敗したため、数字を残す）。
+ */
+function logRequestedQueryCost(context: string, json: unknown): void {
+  const cost = (json as { extensions?: { cost?: { requestedQueryCost?: unknown } } } | null)?.extensions?.cost
+    ?.requestedQueryCost;
+  if (typeof cost !== "number") return;
+  if (cost > 800) console.warn("[shopify-graphql]", context, "requestedQueryCost", cost, "(上限 1000)");
+  else console.info("[shopify-graphql]", context, "requestedQueryCost", cost);
+}
+
+async function fillPosDeviceRefundLocationsForOrders(
+  admin: AdminClient,
+  orders: ShopifyOrder[],
+): Promise<ShopifyOrder[]> {
+  // オンラインストアの注文（retailLocation 無し）は POS の返金にならないので読まない
+  const targets = orders.filter((o) => !!o.retailLocation?.id && orderHasRefundWithoutLocation(o));
+  if (targets.length === 0) return orders;
+  const extraById = new Map<string, PosDeviceTxExtra[]>();
+  for (let i = 0; i < targets.length; i += POS_DEVICE_LOOKUP_CHUNK) {
+    const ids = targets.slice(i, i + POS_DEVICE_LOOKUP_CHUNK).map((o) => o.id);
+    try {
+      const json = await adminGraphqlWithRetry<{
+        data?: { nodes?: Array<{ id?: string; transactions?: PosDeviceTxExtra[] } | null> };
+        errors?: Array<{ message?: string }>;
+        extensions?: { cost?: { requestedQueryCost?: number } };
+      }>(admin, ORDER_REFUND_DEVICES_QUERY, { variables: { ids } }, "settlementRefundDevices");
+      logRequestedQueryCost("settlementRefundDevices", json);
+      if (json.errors?.length) throw new Error(json.errors.map((e) => e.message).join("; "));
+      for (const n of json.data?.nodes ?? []) {
+        if (n?.id) extraById.set(n.id, n.transactions ?? []);
+      }
+    } catch (e) {
+      // 読めなかった注文は今までどおり（POS 以外の返金として数える）。精算全体は止めない
+      console.warn("[settlement] refund device lookup failed:", e instanceof Error ? e.message : e);
+    }
+  }
+  return orders.map((o) => {
+    const extra = extraById.get(o.id);
+    return extra ? fillPosDeviceRefundLocations(mergePosDeviceTxExtras(o, extra)) : o;
+  });
 }
 
 /** 返金再集計用: その日に updated された注文を取得（refunds に createdAt 含む） */
