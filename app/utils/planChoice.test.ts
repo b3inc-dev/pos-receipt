@@ -44,20 +44,26 @@ describe("billingTestCharge", () => {
 
 describe("confirmedPlanFromSubscriptions", () => {
   const names = { lite: "Liteプラン", pro: "Proプラン" };
+  const real = { devStore: false };
+  it("テスト課金の契約は開発ストアでだけ認める", () => {
+    const testPro = [{ name: "Proプラン", status: "ACTIVE", test: true }];
+    assert.equal(confirmedPlanFromSubscriptions("pro", testPro, names, { devStore: true }), "pro");
+    assert.equal(confirmedPlanFromSubscriptions("pro", testPro, names, real), null);
+  });
   it("有効な契約の名前が合えば、そのプラン", () => {
-    assert.equal(confirmedPlanFromSubscriptions("pro", [{ name: "Proプラン", status: "ACTIVE" }], names), "pro");
-    assert.equal(confirmedPlanFromSubscriptions("standard", [{ name: "Liteプラン", status: "ACTIVE" }], names), "lite");
+    assert.equal(confirmedPlanFromSubscriptions("pro", [{ name: "Proプラン", status: "ACTIVE", test: false }], names, real), "pro");
+    assert.equal(confirmedPlanFromSubscriptions("standard", [{ name: "Liteプラン", status: "ACTIVE", test: false }], names, real), "lite");
   });
   it("承認しなかった（契約が無い）ときは変えない", () => {
-    assert.equal(confirmedPlanFromSubscriptions("pro", [], names), null);
+    assert.equal(confirmedPlanFromSubscriptions("pro", [], names, real), null);
   });
   it("URL を直に開いて別のプランを書いても変えない", () => {
-    assert.equal(confirmedPlanFromSubscriptions("pro", [{ name: "Liteプラン", status: "ACTIVE" }], names), null);
+    assert.equal(confirmedPlanFromSubscriptions("pro", [{ name: "Liteプラン", status: "ACTIVE", test: false }], names, real), null);
   });
   it("ACTIVE でない契約では変えない", () => {
-    assert.equal(confirmedPlanFromSubscriptions("pro", [{ name: "Proプラン", status: "PENDING" }], names), null);
+    assert.equal(confirmedPlanFromSubscriptions("pro", [{ name: "Proプラン", status: "PENDING", test: false }], names, real), null);
   });
   it("知らない plan は変えない", () => {
-    assert.equal(confirmedPlanFromSubscriptions("unlimited", [{ name: "Proプラン", status: "ACTIVE" }], names), null);
+    assert.equal(confirmedPlanFromSubscriptions("unlimited", [{ name: "Proプラン", status: "ACTIVE", test: false }], names, real), null);
   });
 });

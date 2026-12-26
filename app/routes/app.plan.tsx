@@ -29,6 +29,7 @@ import {
   getFullAccess,
   PLAN_FEATURES,
   BILLING_PLANS,
+  BILLING_TRIAL_DAYS,
   EXTRA_LOCATION_PRICE_USD,
   EXTRA_LOCATION_USAGE_BILLING_ENABLED,
 } from "../utils/planFeatures.server";
@@ -52,8 +53,9 @@ const APP_SUBSCRIPTION_CREATE = `#graphql
     $returnUrl: String!
     $lineItems: [AppSubscriptionLineItemInput!]!
     $test: Boolean
+    $trialDays: Int
   ) {
-    appSubscriptionCreate(name: $name, returnUrl: $returnUrl, lineItems: $lineItems, test: $test) {
+    appSubscriptionCreate(name: $name, returnUrl: $returnUrl, lineItems: $lineItems, test: $test, trialDays: $trialDays) {
       userErrors { field message }
       confirmationUrl
       appSubscription { id status }
@@ -102,6 +104,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     proPlan: BILLING_PLANS.pro,
     liteFeatures: PLAN_FEATURES.lite,
     proFeatures: PLAN_FEATURES.pro,
+    trialDays: BILLING_TRIAL_DAYS,
     extraLocationPriceUsd: EXTRA_LOCATION_PRICE_USD,
     extraLocationUsageBillingEnabled: EXTRA_LOCATION_USAGE_BILLING_ENABLED,
     memberCardEnabled: isInhouseMode(),
@@ -131,6 +134,8 @@ export async function action({ request }: ActionFunctionArgs) {
       returnUrl,
       // 開発ストアは必ずテスト課金（請求されない）。ふつうの店は今までどおり
       test: billingTestCharge({ devStore: await isDevelopmentStore(admin), nodeEnv: process.env.NODE_ENV }),
+      // 無料期間 14 日（T さんの決定 12/26 15:57）
+      trialDays: BILLING_TRIAL_DAYS,
       lineItems: [
         {
           plan: {
@@ -186,6 +191,7 @@ export default function PlanPage() {
     proPlan,
     liteFeatures,
     proFeatures,
+    trialDays,
     extraLocationPriceUsd,
     extraLocationUsageBillingEnabled,
     memberCardEnabled,
@@ -258,7 +264,7 @@ export default function PlanPage() {
           description={
             extraLocationUsageBillingEnabled
               ? `Lite は${litePlan.maxLocations}ロケーションまで、Pro は${proPlan.maxLocations}ロケーションまで。追加ロケーションは1件あたり $${extraLocationPriceUsd}/月です。`
-              : "月額の定額です。Shopify の請求にまとめてお支払いいただきます。"
+              : `月額の定額です。はじめの ${trialDays} 日間は無料です。Shopify の請求にまとめてお支払いいただきます。`
           }
         >
           <BlockStack gap="400">

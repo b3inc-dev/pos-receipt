@@ -40,12 +40,16 @@ export function billingTestCharge(input: { devStore: boolean; nodeEnv: string | 
  */
 export function confirmedPlanFromSubscriptions(
   requested: string | null,
-  subscriptions: ReadonlyArray<{ name?: string | null; status?: string | null }>,
-  planNames: { lite: string; pro: string }
+  subscriptions: ReadonlyArray<{ name?: string | null; status?: string | null; test?: boolean | null }>,
+  planNames: { lite: string; pro: string },
+  options: { devStore: boolean }
 ): "lite" | "pro" | null {
   const plan = requested === "pro" ? "pro" : requested === "lite" || requested === "standard" ? "lite" : null;
   if (!plan) return null;
   const want = planNames[plan];
-  const ok = subscriptions.some((s) => s?.status === "ACTIVE" && s?.name === want);
+  // テスト課金の契約は開発ストアでだけ認める（開発ストアでテストの Pro になった店が、ふつうの店に移ったあと無料で Pro のままにならないように。#185 見直し P2）
+  const ok = subscriptions.some(
+    (s) => s?.status === "ACTIVE" && s?.name === want && (options.devStore || s?.test === false)
+  );
   return ok ? plan : null;
 }

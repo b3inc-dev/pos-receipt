@@ -158,6 +158,9 @@ export const BILLING_PLANS = {
   },
 } as const;
 
+/** 無料期間（日）。T さんの決定 2026-12-26 15:57。Shopify の appSubscriptionCreate の trialDays に渡す。 */
+export const BILLING_TRIAL_DAYS = 14;
+
 /**
  * 将来の追加ロケーション従量課金の予定単価（USD/月）。
  * 現状 Billing lineItems は定額のみ。UI で課金済みのように表示してはならない。

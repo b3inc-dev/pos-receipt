@@ -11,11 +11,12 @@ import prisma from "../db.server";
 import { resolveShop } from "../utils/shopResolver.server";
 import { BILLING_PLANS } from "../utils/planFeatures.server";
 import { confirmedPlanFromSubscriptions } from "../utils/planChoice";
+import { isDevelopmentStore } from "../utils/devStore.server";
 
 const ACTIVE_SUBSCRIPTIONS_QUERY = `#graphql
   query PlanCallbackSubscriptions {
     currentAppInstallation {
-      activeSubscriptions { name status }
+      activeSubscriptions { name status test }
     }
   }
 `;
@@ -27,7 +28,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   const requested = url.searchParams.get("plan");
 
-  let subscriptions: Array<{ name?: string | null; status?: string | null }> = [];
+  let subscriptions: Array<{ name?: string | null; status?: string | null; test?: boolean | null }> = [];
   try {
     const res = await admin.graphql(ACTIVE_SUBSCRIPTIONS_QUERY);
     const json = (await res.json()) as {
@@ -38,10 +39,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
     console.error("[plan.callback] activeSubscriptions failed:", err instanceof Error ? err.message : err);
   }
 
-  const plan = confirmedPlanFromSubscriptions(requested, subscriptions, {
-    lite: BILLING_PLANS.lite.name,
-    pro: BILLING_PLANS.pro.name,
-  });
+  const devStore = await isDevelopmentStore(admin);
+  const plan = confirmedPlanFromSubscriptions(
+    requested,
+    subscriptions,
+    { lite: BILLING_PLANS.lite.name, pro: BILLING_PLANS.pro.name },
+    { devStore }
+  );
   if (plan) {
     await prisma.shop.update({ where: { id: shop.id }, data: { planCode: plan } });
   } else {
