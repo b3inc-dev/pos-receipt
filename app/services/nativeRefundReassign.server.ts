@@ -5,7 +5,7 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "../db.server";
 import { adminGraphqlWithRetry } from "../lib/shopifyGraphqlThrottle.server";
-import { loadRefundAggregationContext } from "./refundAggregation.server";
+import { fillPosDeviceRefundLocations, loadRefundAggregationContext } from "./refundAggregation.server";
 import {
   checkNativeReassign,
   nativeRefundCountLocationGid,
@@ -38,6 +38,8 @@ const ORDER_REFUNDS_FOR_REASSIGN_QUERY = `#graphql
             formattedGateway
             amountSet { shopMoney { amount } }
             location { id }
+            device { id }
+            parentTransaction { id location { id } }
           }
         }
       }
@@ -74,7 +76,17 @@ export async function fetchNativeRefundLines(
     throw new Error(json.errors.map((e) => e.message).join("; "));
   }
   const order = json.data?.order;
-  const lines = nativeRefundLines(order?.refunds ?? []);
+  // POS 端末の返金でロケーションが付かないもの（POS の注文のキャンセル）は販売した店にする
+  const filled = order
+    ? fillPosDeviceRefundLocations({
+        retailLocation: order.retailLocation,
+        refunds: (order.refunds ?? []).map((r) => {
+          const t = r.transactions;
+          return { ...r, transactions: Array.isArray(t) ? t : (t?.nodes ?? []) };
+        }),
+      })
+    : null;
+  const lines = nativeRefundLines(filled?.refunds ?? []);
   if (!opts?.shopId || lines.length === 0) return lines;
   const ctx = await loadRefundAggregationContext(opts.shopId);
   const countCtx = {

@@ -54,7 +54,11 @@ import {
   totalFromPayBuckets,
   type GasAggregateAttributionOpts,
 } from "./settlementAggregatePure.server";
-import { extractLocationNumericId, locationGidMatches } from "./refundAggregationPure.server";
+import {
+  extractLocationNumericId,
+  fillPosDeviceRefundLocations,
+  locationGidMatches,
+} from "./refundAggregationPure.server";
 import {
   buildSettlementDateShiftPlan,
   type SettlementDateShiftPlan,
@@ -295,6 +299,8 @@ interface ShopifyTransaction {
   /** GAS normalizeGatewayLabel の formatted 側 */
   formattedGateway?: string | null;
   location?: { id: string } | null;
+  /** POS 端末（POS の注文のキャンセルは location が無く device だけ付く） */
+  device?: { id: string } | null;
 }
 
 interface ShopifyRefundTransaction {
@@ -304,6 +310,8 @@ interface ShopifyRefundTransaction {
   formattedGateway?: string | null;
   amountSet: { shopMoney: { amount: string; currencyCode: string } };
   location?: { id: string } | null;
+  device?: { id: string } | null;
+  parentTransaction?: { id: string; location?: { id: string } | null } | null;
 }
 
 interface ShopifyRefund {
@@ -404,6 +412,7 @@ const SETTLEMENT_ORDERS_QUERY = `#graphql
           gateway
           formattedGateway
           location { id }
+          device { id }
         }
         refunds {
           id
@@ -425,6 +434,8 @@ const SETTLEMENT_ORDERS_QUERY = `#graphql
               formattedGateway
               amountSet { shopMoney { amount currencyCode } }
               location { id }
+              device { id }
+              parentTransaction { id location { id } }
             }
           }
         }
@@ -570,7 +581,8 @@ async function fetchAllOrders(
           metafield?: { value?: string | null } | null;
         };
         const mfVal = nodeWithMf.metafield?.value?.trim() || null;
-        const order: ShopifyOrder = {
+        // POS 端末の返金でロケーションが付かないもの（POS の注文のキャンセル）は販売した店にする
+        const order: ShopifyOrder = fillPosDeviceRefundLocations({
           ...node,
           transactions: node.transactions ?? [],
           refunds: (node.refunds ?? []).map((r) => ({
@@ -579,7 +591,7 @@ async function fetchAllOrders(
             transactions: r.transactions?.nodes ?? [],
           })),
           refundAggregationLocationGid: mfVal,
-        };
+        });
         orders.push(order);
       }
     }

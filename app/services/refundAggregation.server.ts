@@ -11,6 +11,7 @@ import {
 import { setOrderRefundAggregationLocationGid } from "./posOrderMetafields.server";
 import { adminGraphqlWithRetry } from "../lib/shopifyGraphqlThrottle.server";
 import {
+  fillPosDeviceRefundLocations,
   normalizeLocationGid,
   resolveRefundAggregationLocationGid,
   specialRefundLocationForLatestNonPosRefund,
@@ -27,6 +28,7 @@ export type {
 } from "./refundAggregationPure.server";
 
 export {
+  fillPosDeviceRefundLocations,
   normalizeLocationGid,
   extractLocationNumericId,
   locationGidMatches,
@@ -53,6 +55,8 @@ const ORDER_FOR_REFUND_AGGREGATION_QUERY = `#graphql
         kind
         createdAt
         location { id }
+        device { id }
+        parentTransaction { id location { id } }
       }
       refunds(first: 20) {
         id
@@ -62,6 +66,8 @@ const ORDER_FOR_REFUND_AGGREGATION_QUERY = `#graphql
             id
             kind
             location { id }
+            device { id }
+            parentTransaction { id location { id } }
           }
         }
       }
@@ -122,12 +128,13 @@ export async function fetchOrderForRefundAggregation(
     >[number]["transactions"],
   }));
 
-  return {
+  // POS 端末の返金でロケーションが付かないもの（POS の注文のキャンセル）は販売した店にする
+  return fillPosDeviceRefundLocations({
     id: node.id,
     retailLocation: node.retailLocation,
     transactions: node.transactions,
     refunds,
-  };
+  });
 }
 
 function orderGidFromWebhookPayload(payload: unknown): string | null {
