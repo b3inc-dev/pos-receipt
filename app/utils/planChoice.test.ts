@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { billingTestCharge, confirmedPlanFromSubscriptions, planFromActiveSubscriptions, planPageMode, readActiveSubscriptions } from "./planChoice";
+import { billingTestCharge, confirmedPlanFromSubscriptions, planFromActiveSubscriptions, planPageMode, readActiveSubscriptions, remainingTrialDays } from "./planChoice";
 
 describe("planPageMode", () => {
   it("自社用はプランを選べない", () => {
@@ -123,5 +123,33 @@ describe("readActiveSubscriptions（#186 見直し P2）", () => {
   it("一覧があればそのまま返す", () => {
     const subs = [{ name: "Pro", status: "ACTIVE", test: false }];
     assert.deepEqual(readActiveSubscriptions({ data: { currentAppInstallation: { activeSubscriptions: subs } } }), subs);
+  });
+});
+
+describe("remainingTrialDays（T さんの決定 12/26 18:13）", () => {
+  const now = new Date("2027-01-20T00:00:00Z");
+  it("承認された契約がまだ無ければ 14 日", () => {
+    assert.equal(remainingTrialDays([], now, 14), 14);
+    assert.equal(remainingTrialDays([{ status: "DECLINED", createdAt: "2027-01-01T00:00:00Z" }], now, 14), 14);
+    assert.equal(remainingTrialDays([{ status: "PENDING", createdAt: "2027-01-19T00:00:00Z" }], now, 14), 14);
+  });
+  it("最初の契約から 5 日たっていれば残り 9 日（プランを変えても付き直らない）", () => {
+    assert.equal(
+      remainingTrialDays(
+        [
+          { status: "CANCELLED", createdAt: "2027-01-15T00:00:00Z" },
+          { status: "ACTIVE", createdAt: "2027-01-18T00:00:00Z" },
+        ],
+        now,
+        14
+      ),
+      9
+    );
+  });
+  it("14 日以上たっていれば 0（付けない）", () => {
+    assert.equal(remainingTrialDays([{ status: "EXPIRED", createdAt: "2026-12-01T00:00:00Z" }], now, 14), 0);
+  });
+  it("同じ日の契約は 14 日のまま", () => {
+    assert.equal(remainingTrialDays([{ status: "ACTIVE", createdAt: "2027-01-19T12:00:00Z" }], now, 14), 14);
   });
 });

@@ -88,3 +88,30 @@ export function readActiveSubscriptions(json: unknown): ActiveSubscriptionRow[] 
   const subs = j.data?.currentAppInstallation?.activeSubscriptions;
   return Array.isArray(subs) ? (subs as ActiveSubscriptionRow[]) : null;
 }
+
+/** 無料期間を数えはじめる契約（承認された契約）。DECLINED・PENDING は承認されていないので数えない。 */
+const TRIAL_COUNTED_STATUSES = new Set(["ACTIVE", "ACCEPTED", "CANCELLED", "EXPIRED", "FROZEN"]);
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 残りの無料日数（T さんの決定 2026-12-26 18:13）。
+ * Lite↔Pro を行き来しても 14 日が付き直らないよう、最初に承認された契約の日から数えた残りの日数を返す。
+ * 承認された契約がまだ無ければ totalDays。残りが無ければ 0（trialDays を付けない）。
+ */
+export function remainingTrialDays(
+  subs: Array<{ status?: string | null; createdAt?: string | null }>,
+  now: Date,
+  totalDays: number
+): number {
+  let first: number | null = null;
+  for (const s of subs) {
+    if (!s.status || !TRIAL_COUNTED_STATUSES.has(s.status) || !s.createdAt) continue;
+    const t = Date.parse(s.createdAt);
+    if (Number.isNaN(t)) continue;
+    if (first === null || t < first) first = t;
+  }
+  if (first === null) return totalDays;
+  const elapsed = Math.floor((now.getTime() - first) / DAY_MS);
+  return Math.max(0, Math.min(totalDays, totalDays - elapsed));
+}
