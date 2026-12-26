@@ -543,6 +543,13 @@ const REFUNDS_ORDERS_QUERY = `#graphql
 
 // ── Fetch All Orders（精算注文を除外しながら全ページ取得） ────────────────────
 
+/**
+ * 1 ページの注文数。100 だと #187（返金 TX に device・parentTransaction.location を足した）で
+ * 1 回の問い合わせのコストが 1136 になり、Shopify の上限 1000 を超えて精算・売上サマリーが全部失敗した
+ * （2026-12-26 22:13 JST 以降の本番）。コストはページの件数に比例するので 50 にして半分（約 570）にする。
+ */
+export const SETTLEMENT_ORDERS_PAGE_SIZE = 50;
+
 async function fetchAllOrders(
   admin: AdminClient,
   query: string,
@@ -565,7 +572,7 @@ async function fetchAllOrders(
     }>(
       admin,
       SETTLEMENT_ORDERS_QUERY,
-      { variables: { first: 100, after: cursor, query, sortKey } },
+      { variables: { first: SETTLEMENT_ORDERS_PAGE_SIZE, after: cursor, query, sortKey } },
       "settlementOrders",
     );
     readOrdersPageOrThrow(json, "settlementOrders");
