@@ -22,7 +22,6 @@ import {
 } from "@shopify/polaris";
 import { authenticate } from "../shopify.server";
 import { SystemPageNav } from "../components/SystemPageNav";
-import prisma from "../db.server";
 import { resolveShop } from "../utils/shopResolver.server";
 import {
   isInhouseMode,
@@ -30,10 +29,13 @@ import {
   getFullAccess,
   PLAN_FEATURES,
   BILLING_PLANS,
+  BILLING_TRIAL_DAYS,
   EXTRA_LOCATION_PRICE_USD,
   EXTRA_LOCATION_USAGE_BILLING_ENABLED,
 } from "../utils/planFeatures.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
+import { isDevelopmentStore } from "../utils/devStore.server";
+import { billingTestCharge, planPageMode, remainingTrialDays } from "../utils/planChoice";
 
 const SUBSCRIPTION_QUERY = `#graphql
   query CurrentSubscription {
@@ -45,14 +47,48 @@ const SUBSCRIPTION_QUERY = `#graphql
   }
 `;
 
+// 無料期間の残りを数えるため、これまでの契約（解約・期限切れも含む）を読む
+const ALL_SUBSCRIPTIONS_QUERY = `#graphql
+  query AllSubscriptionsForTrial {
+    currentAppInstallation {
+      allSubscriptions(first: 50, sortKey: CREATED_AT) {
+        nodes { status createdAt test }
+      }
+    }
+  }
+`;
+
+type AdminGraphqlClient = { graphql: (query: string) => Promise<Response> };
+
+/** 残りの無料日数。読めないときは null（課金を作らない）。 */
+async function loadRemainingTrialDays(admin: AdminGraphqlClient, devStore: boolean): Promise<number | null> {
+  try {
+    const res = await admin.graphql(ALL_SUBSCRIPTIONS_QUERY);
+    const json = (await res.json()) as {
+      errors?: unknown;
+      data?: {
+        currentAppInstallation?: {
+          allSubscriptions?: { nodes?: Array<{ status?: string | null; createdAt?: string | null; test?: boolean | null }> } | null;
+        } | null;
+      } | null;
+    };
+    const nodes = json.data?.currentAppInstallation?.allSubscriptions?.nodes;
+    if (json.errors || !Array.isArray(nodes)) return null;
+    return remainingTrialDays(nodes, new Date(), BILLING_TRIAL_DAYS, { devStore });
+  } catch {
+    return null;
+  }
+}
+
 const APP_SUBSCRIPTION_CREATE = `#graphql
   mutation AppSubscriptionCreate(
     $name: String!
     $returnUrl: String!
     $lineItems: [AppSubscriptionLineItemInput!]!
     $test: Boolean
+    $trialDays: Int
   ) {
-    appSubscriptionCreate(name: $name, returnUrl: $returnUrl, lineItems: $lineItems, test: $test) {
+    appSubscriptionCreate(name: $name, returnUrl: $returnUrl, lineItems: $lineItems, test: $test, trialDays: $trialDays) {
       userErrors { field message }
       confirmationUrl
       appSubscription { id status }
@@ -66,9 +102,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const { admin, session } = await authenticate.admin(request);
   const shop = await resolveShop(session.shop, admin);
   const fullAccess = await getFullAccess(admin, session);
+  const inhouse = isInhouseMode();
+  // 開発ストアは全機能無料のまま、審査で課金の流れを見せられるようプランを選べるようにする（テスト課金）
+  const devStore = !inhouse && fullAccess ? await isDevelopmentStore(admin) : false;
+  const mode = planPageMode({ inhouse, fullAccess, devStore });
 
   let activeSubscriptions: { id: string; name: string; status: string; currentPeriodEnd: string }[] = [];
-  if (!fullAccess) {
+  if (mode.canChoosePlan) {
     try {
       const res = await admin.graphql(SUBSCRIPTION_QUERY);
       const json = await res.json() as {
@@ -79,33 +119,64 @@ export async function loader({ request }: LoaderFunctionArgs) {
       activeSubscriptions = json.data?.currentAppInstallation?.activeSubscriptions ?? [];
     } catch {}
   }
+  // 画面に出す無料期間（プランを変えても付き直らない。読めないときは日数を出さない）
+  const trialDaysLeft = mode.canChoosePlan ? await loadRemainingTrialDays(admin, mode.devStore) : null;
 
   const planCode = shop.planCode === "standard" ? "lite" : (shop.planCode ?? "lite");
   return {
     planCode,
-    planLabel: fullAccess
-      ? (isInhouseMode() ? "自社用（無制限）" : "全機能利用可能")
-      : planLabel(shop.planCode ?? planCode),
-    isInhouse: fullAccess,
+    planLabel: mode.devStore
+      ? "開発ストア（全機能・テスト課金）"
+      : fullAccess
+        ? (inhouse ? "自社用（無制限）" : "全機能利用可能")
+        : planLabel(shop.planCode ?? planCode),
+    isInhouse: inhouse,
+    fullAccess,
+    canChoosePlan: mode.canChoosePlan,
+    devStore: mode.devStore,
     activeSubscriptions,
     litePlan: BILLING_PLANS.lite,
     proPlan: BILLING_PLANS.pro,
     liteFeatures: PLAN_FEATURES.lite,
     proFeatures: PLAN_FEATURES.pro,
+    trialDays: BILLING_TRIAL_DAYS,
+    trialDaysLeft,
     extraLocationPriceUsd: EXTRA_LOCATION_PRICE_USD,
     extraLocationUsageBillingEnabled: EXTRA_LOCATION_USAGE_BILLING_ENABLED,
     memberCardEnabled: isInhouseMode(),
   };
 }
 
+/** 料金プランの説明に入れる無料期間の文。プランを変えても付き直らない（T さんの決定 12/26 18:13）。 */
+function trialText(total: number, left: number | null): string {
+  // 読めなかったとき（または全機能を無料で使える店）は、無料の日数を書かない（#185 見直し P3）
+  if (left === null) return "";
+  if (left >= total) return `はじめの ${total} 日間は無料です。`;
+  if (left > 0) return `無料期間は残り ${left} 日です（プランを変えても日数は戻りません）。`;
+  return "無料期間は終わっています。";
+}
+
 // ── Action（サブスクリプション作成 → confirmationUrl へリダイレクト） ──────────
 
 export async function action({ request }: ActionFunctionArgs) {
   const { admin, session } = await authenticate.admin(request);
-  const shop = await resolveShop(session.shop, admin);
+  await resolveShop(session.shop, admin);
 
   if (isInhouseMode()) {
     return { ok: false, error: "自社用モードでは課金不要です" };
+  }
+
+  // 画面でボタンを出していない店（全機能を無料で使える店）から送られてきても課金を作らない（#185 見直し P3）
+  const fullAccess = await getFullAccess(admin, session);
+  const devStore = await isDevelopmentStore(admin);
+  if (!planPageMode({ inhouse: false, fullAccess, devStore }).canChoosePlan) {
+    return { ok: false, error: "このストアでは、プランを選ばなくてもすべての機能を使えます" };
+  }
+
+  // 無料期間は残りの日数だけ（T さんの決定 12/26 18:13）。読めないときは課金を作らない
+  const trialDaysLeft = await loadRemainingTrialDays(admin, devStore);
+  if (trialDaysLeft === null) {
+    return { ok: false, error: "契約の情報を読み込めませんでした。少し待ってから、もう一度お試しください" };
   }
 
   const formData = await request.formData();
@@ -119,7 +190,10 @@ export async function action({ request }: ActionFunctionArgs) {
     variables: {
       name: planConfig.name,
       returnUrl,
-      test: process.env.NODE_ENV !== "production",
+      // 開発ストアは必ずテスト課金（請求されない）。ふつうの店は今までどおり
+      test: billingTestCharge({ devStore, nodeEnv: process.env.NODE_ENV }),
+      // 無料期間 14 日（T さんの決定 12/26 15:57）。最初の契約からの残りの日数だけ。0 なら付けない
+      ...(trialDaysLeft > 0 ? { trialDays: trialDaysLeft } : {}),
       lineItems: [
         {
           plan: {
@@ -153,11 +227,8 @@ export async function action({ request }: ActionFunctionArgs) {
     return { ok: false, error: "課金URLの取得に失敗しました" };
   }
 
-  // planCode を仮更新
-  await prisma.shop.update({
-    where: { id: shop.id },
-    data: { planCode: planKey },
-  });
+  // プランは承認から戻ったとき（/app/plan/callback）に、有効な契約を確かめてから保存する。
+  // ここで先に書くと、承認しなかったときも新しいプランのまま残る（#185 見直し P2）。
 
   // Shopify の課金承認ページへリダイレクト
   return redirect(confirmationUrl);
@@ -170,11 +241,16 @@ export default function PlanPage() {
     planCode,
     planLabel: label,
     isInhouse,
+    fullAccess,
+    canChoosePlan,
+    devStore,
     activeSubscriptions,
     litePlan,
     proPlan,
     liteFeatures,
     proFeatures,
+    trialDays,
+    trialDaysLeft,
     extraLocationPriceUsd,
     extraLocationUsageBillingEnabled,
     memberCardEnabled,
@@ -184,7 +260,7 @@ export default function PlanPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const q = location.search || "";
-  const isPro = isInhouse || planCode === "pro" || planCode === "unlimited";
+  const isPro = (fullAccess && !devStore) || planCode === "pro" || planCode === "unlimited";
   const isLite = planCode === "lite" || planCode === "standard";
   const actionError = fetcher.data && "error" in fetcher.data ? fetcher.data.error : null;
 
@@ -213,10 +289,18 @@ export default function PlanPage() {
               </InlineStack>
 
               {isInhouse && (
-                <Text tone="subdued" as="p">自社用モードのため課金は不要です。全機能が利用可能です。</Text>
+                <Text tone="subdued" as="p">自社用のため料金はかかりません。すべての機能を使えます。</Text>
               )}
 
-              {!isInhouse && activeSubscriptions.length > 0 && (
+              {!isInhouse && fullAccess && !devStore && (
+                <Text tone="subdued" as="p">この店は、すべての機能を無料で使えます。</Text>
+              )}
+
+              {devStore && (
+                <Text tone="subdued" as="p">開発ストアのため、すべての機能を無料で使えます。プランを選ぶとテスト課金になり、請求はされません。</Text>
+              )}
+
+              {canChoosePlan && activeSubscriptions.length > 0 && (
                 <BlockStack gap="100">
                   {activeSubscriptions.map((sub) => (
                     <Text key={sub.id} tone="subdued" as="p">
@@ -226,7 +310,7 @@ export default function PlanPage() {
                 </BlockStack>
               )}
 
-              {!isInhouse && activeSubscriptions.length === 0 && (
+              {canChoosePlan && activeSubscriptions.length === 0 && (
                 <Text tone="subdued" as="p">有効なサブスクリプションがありません。下記からプランを選択してください。</Text>
               )}
             </BlockStack>
@@ -239,7 +323,7 @@ export default function PlanPage() {
           description={
             extraLocationUsageBillingEnabled
               ? `Lite は${litePlan.maxLocations}ロケーションまで、Pro は${proPlan.maxLocations}ロケーションまで。追加ロケーションは1件あたり $${extraLocationPriceUsd}/月です。`
-              : "現在の請求は下記の月額定額のみです（Shopify Billing の recurring charge）。"
+              : `月額の定額です。${trialText(trialDays, trialDaysLeft)}Shopify の請求にまとめてお支払いいただきます。`
           }
         >
           <BlockStack gap="400">
@@ -251,8 +335,8 @@ export default function PlanPage() {
                 priceDetail={`${litePlan.priceNote}（$${litePlan.amount}）`}
                 summary={liteFeatures.map((f) => f.label).join("・")}
                 features={liteFeatures}
-                isCurrent={!isInhouse && isLite}
-                isInhouse={isInhouse}
+                isCurrent={canChoosePlan && isLite}
+                canChoosePlan={canChoosePlan}
                 fetcher={fetcher}
               />
               <PlanCard
@@ -262,8 +346,8 @@ export default function PlanPage() {
                 priceDetail={`${proPlan.priceNote}（$${proPlan.amount}）`}
                 summary="全機能（売上サマリー・入店数報告・予算管理 含む）"
                 features={proFeatures}
-                isCurrent={!isInhouse && isPro}
-                isInhouse={isInhouse}
+                isCurrent={canChoosePlan && isPro}
+                canChoosePlan={canChoosePlan}
                 fetcher={fetcher}
               />
             </div>
@@ -276,8 +360,6 @@ export default function PlanPage() {
                 <Banner tone="info">
                   <Text as="p">
                     ロケーション数の目安は Lite {litePlan.maxLocations} / Pro {proPlan.maxLocations} です。
-                    追加ロケーションの従量課金（予定単価 ${extraLocationPriceUsd}/月）は未実装のため、
-                    現状の Shopify 請求は上記定額のみです。上限の強制ゲートもありません。
                   </Text>
                 </Banner>
               )}
@@ -327,7 +409,7 @@ function PlanCard({
   summary,
   features,
   isCurrent,
-  isInhouse,
+  canChoosePlan,
   fetcher,
 }: {
   planKey: "lite" | "pro";
@@ -337,7 +419,7 @@ function PlanCard({
   summary: string;
   features: { key: string; label: string }[];
   isCurrent: boolean;
-  isInhouse: boolean;
+  canChoosePlan: boolean;
   fetcher: ReturnType<typeof useFetcher<typeof action>>;
 }) {
   return (
@@ -356,7 +438,7 @@ function PlanCard({
             <List.Item key={f.key}>{f.label}</List.Item>
           ))}
         </List>
-        {!isInhouse && (
+        {canChoosePlan && (
           isCurrent ? (
             <Text as="p" tone="subdued">このプランを利用中です。</Text>
           ) : (
