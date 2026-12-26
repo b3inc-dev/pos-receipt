@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { billingTestCharge, confirmedPlanFromSubscriptions, planPageMode } from "./planChoice";
+import { billingTestCharge, confirmedPlanFromSubscriptions, planFromActiveSubscriptions, planPageMode } from "./planChoice";
 
 describe("planPageMode", () => {
   it("自社用はプランを選べない", () => {
@@ -65,5 +65,39 @@ describe("confirmedPlanFromSubscriptions", () => {
   });
   it("知らない plan は変えない", () => {
     assert.equal(confirmedPlanFromSubscriptions("unlimited", [{ name: "Proプラン", status: "ACTIVE", test: false }], names, real), null);
+  });
+});
+
+describe("planFromActiveSubscriptions", () => {
+  const names = { lite: "Liteプラン", pro: "Proプラン" };
+  it("解約して有効な契約が無ければ null", () => {
+    assert.equal(planFromActiveSubscriptions([], names, { devStore: false }), null);
+    assert.equal(
+      planFromActiveSubscriptions([{ name: "Proプラン", status: "CANCELLED", test: false }], names, { devStore: false }),
+      null
+    );
+  });
+  it("Pro と Lite の両方があれば Pro", () => {
+    const subs = [
+      { name: "Liteプラン", status: "ACTIVE", test: false },
+      { name: "Proプラン", status: "ACTIVE", test: false },
+    ];
+    assert.equal(planFromActiveSubscriptions(subs, names, { devStore: false }), "pro");
+  });
+  it("Pro を解約して Lite だけ残れば Lite", () => {
+    assert.equal(
+      planFromActiveSubscriptions([{ name: "Liteプラン", status: "ACTIVE", test: false }], names, { devStore: false }),
+      "lite"
+    );
+  });
+  it("テスト課金はふつうの店では数えない", () => {
+    assert.equal(
+      planFromActiveSubscriptions([{ name: "Proプラン", status: "ACTIVE", test: true }], names, { devStore: false }),
+      null
+    );
+    assert.equal(
+      planFromActiveSubscriptions([{ name: "Proプラン", status: "ACTIVE", test: true }], names, { devStore: true }),
+      "pro"
+    );
   });
 });

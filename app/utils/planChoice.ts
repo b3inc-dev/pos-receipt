@@ -53,3 +53,20 @@ export function confirmedPlanFromSubscriptions(
   );
   return ok ? plan : null;
 }
+
+/**
+ * 有効な契約から、いまのプランを決める（app_subscriptions/update の Webhook から使う）。
+ * Pro と Lite の両方があれば Pro。テスト課金の契約は開発ストアでだけ数える。どれも無ければ null（契約なし）。
+ */
+export function planFromActiveSubscriptions(
+  subscriptions: ReadonlyArray<{ name?: string | null; status?: string | null; test?: boolean | null }>,
+  planNames: { lite: string; pro: string },
+  options: { devStore: boolean }
+): "lite" | "pro" | null {
+  const counted = subscriptions.filter(
+    (s) => s?.status === "ACTIVE" && (options.devStore || s?.test === false)
+  );
+  if (counted.some((s) => s?.name === planNames.pro)) return "pro";
+  if (counted.some((s) => s?.name === planNames.lite)) return "lite";
+  return null;
+}
