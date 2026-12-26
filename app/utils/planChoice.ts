@@ -65,12 +65,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * 承認された契約がまだ無ければ totalDays。残りが無ければ 0（trialDays を付けない）。
  */
 export function remainingTrialDays(
-  subs: Array<{ status?: string | null; createdAt?: string | null }>,
+  subs: Array<{ status?: string | null; createdAt?: string | null; test?: boolean | null }>,
   now: Date,
-  totalDays: number
+  totalDays: number,
+  opts: { devStore?: boolean } = {}
 ): number {
   let first: number | null = null;
   for (const s of subs) {
+    // 本当の店では、テスト課金の契約は数えない（confirmedPlanFromSubscriptions と同じ考え方。#185 見直し P3）
+    if (s.test === true && !opts.devStore) continue;
     if (!s.status || !TRIAL_COUNTED_STATUSES.has(s.status) || !s.createdAt) continue;
     const t = Date.parse(s.createdAt);
     if (Number.isNaN(t)) continue;
