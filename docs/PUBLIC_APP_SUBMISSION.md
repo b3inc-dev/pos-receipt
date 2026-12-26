@@ -128,7 +128,9 @@ T さんの決定（2026-12-20 22:18 / 12/26 11:25）: POS Receipt は 2 番目�
 - 無料期間（0 日のままか、例: 14 日）
 - プライバシーポリシー URL・サポート用のメール・会社名の表記
 - アプリのアイコン（1200×1200）
-- 公開用 Render を動かす時期（審査の前に起こす必要がある。動かすときの Network policies は Render オレゴン 74.220.48.0/24・74.220.56.0/24）
+- 公開用 Render を動かす時期（審査の前に起こす必要がある）
+  - Network policies は、POS Receipt - Ciara と同じ Render オレゴン 74.220.48.0/24・74.220.56.0/24 で足りる見込み。Render の外へ出る IP は「同じ地域のすべてのサービスで共有」（[Render: Outbound IP addresses](https://render.com/docs/outbound-ip-addresses)）で、公開用 `pos-receipt` と `pos-receipt-ciara` は同じワークスペース・同じオレゴン。Ciara はこの 2 つで 12/25 14:05 から 403 0 件。
+  - 念のため、起こす前に Render の `pos-receipt` → Connect → Outbound の表示が同じ 2 つかを見る（Render の読み取りでは取れない）
 - 4 章の「未確認」（暗号化・社内のアクセスの決まり）
 
 ## 8. 残っている作業（コード側・待たずに進められるもの）
