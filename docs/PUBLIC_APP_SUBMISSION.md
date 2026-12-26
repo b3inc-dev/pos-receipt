@@ -14,7 +14,7 @@ T さんの決定（2026-12-20 22:18 / 12/26 11:25）: POS Receipt は 2 番目�
 | スコープ | `read_orders, read_locations, read_gift_cards, read_products, write_draft_orders, write_orders` | 同上 |
 | 必須の Webhook（GDPR） | 3 つとも受け口あり。`customers/data_request` は記録を集計してログ、`customers/redact` は宛名・メモを消す、`shop/redact` は店のデータを消す | `app/routes/webhooks.compliance.tsx` |
 | アンインストール | セッションを消す | `app/routes/webhooks.app.uninstalled.tsx` |
-| 料金（Billing API） | Lite $100/月・Pro $200/月（30 日ごと・USD）。無料期間なし | `app/utils/planFeatures.server.ts`, `app/routes/app.plan.tsx` |
+| 料金（Billing API） | Lite $100/月・Pro $200/月（30 日ごと・USD）。無料期間 14 日（#185） | `app/utils/planFeatures.server.ts`, `app/routes/app.plan.tsx` |
 | 追加ロケーションの従量（$20） | **未実装**（`EXTRA_LOCATION_USAGE_BILLING_ENABLED = false`）。掲載文・料金表に書かない | 同上 |
 | ロケーション数の上限 | 目安のみ（Lite 3・Pro 10）。アプリ側で止めていない | 同上 |
 | 保護された顧客データが無い店 | 名前・メールを読まない版のクエリに切り替える | `app/services/orderDetail.server.ts`, `app/routes/api.orders.search.tsx` |
@@ -26,7 +26,7 @@ T さんの決定（2026-12-20 22:18 / 12/26 11:25）: POS Receipt は 2 番目�
 
 ## 2. 掲載文の下書き
 
-> 日本の店舗向けの言葉で書いています。英語版は 2.2。名前・言い回しは T さんの言葉のルール（ロケーション・キャンセル・釣銭 など）に合わせています。
+> 掲載は日本語だけ（T さんの決定 2026-12-26 15:57）。名前・言い回しは T さんの言葉のルール（ロケーション・キャンセル・釣銭 など）に合わせています。
 
 ### 2.1 日本語
 
@@ -41,19 +41,6 @@ T さんの決定（2026-12-20 22:18 / 12/26 11:25）: POS Receipt は 2 番目�
   4. レシートのレイアウト編集: 精算・点検・領収書・販売レシートを管理画面でプレビューしながら編集
   5. 売上サマリー（Pro）: 日別・期間別の売上、入店数、予算との比較をロケーションごとに表示
 
-### 2.2 English（下書き。T さんの確認待ち）
-
-- **App name**: POS Receipt
-- **Tagline**: Daily settlement, receipts and sales summaries for Shopify POS stores in Japan.
-- **Introduction**:
-  POS Receipt brings Japanese in-store closing routines to Shopify POS. Print settlement and check reports from a POS tile, issue and reissue receipts with recipient and description, and record refund-method changes and gift-voucher change so they flow into the day's settlement. Edit every receipt layout in the admin with a live preview. On the Pro plan, see sales by location and period, footfall, and budget comparison.
-- **Key features**:
-  1. Settlement and check reports per location (payment methods, refunds, vouchers, cash change)
-  2. Receipts issued from POS, with reissue marking
-  3. Refund-method change and voucher-change records reflected in settlement
-  4. Receipt layout editor with live preview
-  5. Sales summary, footfall and budget comparison (Pro)
-
 ---
 
 ## 3. 料金プラン（申請画面の Pricing）
@@ -64,7 +51,7 @@ T さんの決定（2026-12-20 22:18 / 12/26 11:25）: POS Receipt は 2 番目�
 | Pro | $200 / 30 日 | Lite のすべて + 売上サマリー（日次・期間）、入店数報告、予算管理・CSV 取り込み | 10 ロケーション |
 
 - 追加ロケーション $20/月は**まだ請求していない**ので、掲載しない（実装したら足す）。
-- 無料期間: いまは 0 日。付けるかは T さんの決定（下の 7 章）。
+- 無料期間: 14 日（T さんの決定 2026-12-26 15:57。#185 で `trialDays: 14`）。
 - 開発ストア・`CUSTOM_APP_STORE_IDS` の店は全機能を無料で使える。開発ストアは #185 のあと、プランを選べて必ずテスト課金（請求なし）になる（審査の店で課金の流れを見せるため）。
 - 課金の承認から戻ったときに有効な契約を確かめてからプランを保存する（#185）。承認しなかったときはプランが変わらない。
 
@@ -94,7 +81,7 @@ T さんの決定（2026-12-20 22:18 / 12/26 11:25）: POS Receipt は 2 番目�
 
 ---
 
-## 5. 審査の動画の台本（3〜5 分・音声は英語、画面は日本語でよい）
+## 5. 審査の動画の台本（3〜5 分・画面は日本語。音声・字幕の言語は未確認：審査担当向けに英語の字幕が要るか、申請前に Shopify の決まりを確かめる）
 
 1. インストール: 開発ストアで「インストール」→ 権限の画面 → アプリのホーム
 2. 料金: 「プラン」→ Lite を選ぶ → Shopify の承認画面（テスト課金）→ 戻る
@@ -126,11 +113,11 @@ T さんの決定（2026-12-20 22:18 / 12/26 11:25）: POS Receipt は 2 番目�
 
 ## 7. T さんに決めてもらうこと
 
-- 掲載の言語（日本語だけか、英語も出すか）と、英語版の言い回し
-- 無料期間（0 日のままか、例: 14 日）
+- ~~掲載の言語~~ → **日本語だけ**（12/26 15:57 決定）
+- ~~無料期間~~ → **14 日**（12/26 15:57 決定。#185）
 - プライバシーポリシー URL・サポート用のメール・会社名の表記
 - アプリのアイコン（1200×1200）
-- 公開用 Render を動かす時期（審査の前に起こす必要がある）
+- 公開用 Render を動かす時期 → **1/6 ごろ**（12/26 15:57 決定。動かすときにまた T さんの承認）
   - Network policies は、POS Receipt - Ciara と同じ Render オレゴン 74.220.48.0/24・74.220.56.0/24 で足りる見込み。Render の外へ出る IP は「同じ地域のすべてのサービスで共有」（[Render: Outbound IP addresses](https://render.com/docs/outbound-ip-addresses)）で、公開用 `pos-receipt` と `pos-receipt-ciara` は同じワークスペース・同じオレゴン。Ciara はこの 2 つで 12/25 14:05 から 403 0 件。
   - 念のため、起こす前に Render の `pos-receipt` → Connect → Outbound の表示が同じ 2 つかを見る（Render の読み取りでは取れない）
 - 4 章の「未確認」（暗号化・社内のアクセスの決まり）
