@@ -153,3 +153,14 @@ describe("remainingTrialDays（T さんの決定 12/26 18:13）", () => {
     assert.equal(remainingTrialDays([{ status: "ACTIVE", createdAt: "2027-01-19T12:00:00Z" }], now, 14), 14);
   });
 });
+
+describe("remainingTrialDays とテスト課金（#185 見直し P3）", () => {
+  const now = new Date("2027-01-20T00:00:00Z");
+  const old = [{ status: "CANCELLED", createdAt: "2026-12-01T00:00:00Z", test: true }];
+  it("本当の店ではテスト課金の契約を数えない", () => {
+    assert.equal(remainingTrialDays(old, now, 14), 14);
+  });
+  it("開発ストアではテスト課金の契約も数える", () => {
+    assert.equal(remainingTrialDays(old, now, 14, { devStore: true }), 0);
+  });
+});

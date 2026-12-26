@@ -52,7 +52,7 @@ const ALL_SUBSCRIPTIONS_QUERY = `#graphql
   query AllSubscriptionsForTrial {
     currentAppInstallation {
       allSubscriptions(first: 50, sortKey: CREATED_AT) {
-        nodes { status createdAt }
+        nodes { status createdAt test }
       }
     }
   }
@@ -61,20 +61,20 @@ const ALL_SUBSCRIPTIONS_QUERY = `#graphql
 type AdminGraphqlClient = { graphql: (query: string) => Promise<Response> };
 
 /** 残りの無料日数。読めないときは null（課金を作らない）。 */
-async function loadRemainingTrialDays(admin: AdminGraphqlClient): Promise<number | null> {
+async function loadRemainingTrialDays(admin: AdminGraphqlClient, devStore: boolean): Promise<number | null> {
   try {
     const res = await admin.graphql(ALL_SUBSCRIPTIONS_QUERY);
     const json = (await res.json()) as {
       errors?: unknown;
       data?: {
         currentAppInstallation?: {
-          allSubscriptions?: { nodes?: Array<{ status?: string | null; createdAt?: string | null }> } | null;
+          allSubscriptions?: { nodes?: Array<{ status?: string | null; createdAt?: string | null; test?: boolean | null }> } | null;
         } | null;
       } | null;
     };
     const nodes = json.data?.currentAppInstallation?.allSubscriptions?.nodes;
     if (json.errors || !Array.isArray(nodes)) return null;
-    return remainingTrialDays(nodes, new Date(), BILLING_TRIAL_DAYS);
+    return remainingTrialDays(nodes, new Date(), BILLING_TRIAL_DAYS, { devStore });
   } catch {
     return null;
   }
@@ -120,7 +120,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     } catch {}
   }
   // 画面に出す無料期間（プランを変えても付き直らない。読めないときは日数を出さない）
-  const trialDaysLeft = mode.canChoosePlan ? await loadRemainingTrialDays(admin) : null;
+  const trialDaysLeft = mode.canChoosePlan ? await loadRemainingTrialDays(admin, mode.devStore) : null;
 
   const planCode = shop.planCode === "standard" ? "lite" : (shop.planCode ?? "lite");
   return {
@@ -149,7 +149,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
 /** 料金プランの説明に入れる無料期間の文。プランを変えても付き直らない（T さんの決定 12/26 18:13）。 */
 function trialText(total: number, left: number | null): string {
-  if (left === null || left >= total) return `はじめの ${total} 日間は無料です。`;
+  // 読めなかったとき（または全機能を無料で使える店）は、無料の日数を書かない（#185 見直し P3）
+  if (left === null) return "";
+  if (left >= total) return `はじめの ${total} 日間は無料です。`;
   if (left > 0) return `無料期間は残り ${left} 日です（プランを変えても日数は戻りません）。`;
   return "無料期間は終わっています。";
 }
@@ -172,7 +174,7 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 
   // 無料期間は残りの日数だけ（T さんの決定 12/26 18:13）。読めないときは課金を作らない
-  const trialDaysLeft = await loadRemainingTrialDays(admin);
+  const trialDaysLeft = await loadRemainingTrialDays(admin, devStore);
   if (trialDaysLeft === null) {
     return { ok: false, error: "契約の情報を読み込めませんでした。少し待ってから、もう一度お試しください" };
   }
