@@ -32,8 +32,13 @@ describe("billingTestCharge", () => {
   it("ふつうの店は本番で本当の課金（今までどおり）", () => {
     assert.equal(billingTestCharge({ devStore: false, nodeEnv: "production" }), false);
   });
-  it("本番以外はテスト（今までどおり）", () => {
+  it("development / test はテスト", () => {
     assert.equal(billingTestCharge({ devStore: false, nodeEnv: "development" }), true);
+    assert.equal(billingTestCharge({ devStore: false, nodeEnv: "test" }), true);
+  });
+  it("NODE_ENV が無いときは本番（server.js と同じ）", () => {
+    assert.equal(billingTestCharge({ devStore: false, nodeEnv: undefined }), false);
+    assert.equal(billingTestCharge({ devStore: false, nodeEnv: "" }), false);
   });
 });
 

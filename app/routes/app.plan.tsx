@@ -22,7 +22,6 @@ import {
 } from "@shopify/polaris";
 import { authenticate } from "../shopify.server";
 import { SystemPageNav } from "../components/SystemPageNav";
-import prisma from "../db.server";
 import { resolveShop } from "../utils/shopResolver.server";
 import {
   isInhouseMode,
@@ -113,7 +112,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
 export async function action({ request }: ActionFunctionArgs) {
   const { admin, session } = await authenticate.admin(request);
-  const shop = await resolveShop(session.shop, admin);
+  await resolveShop(session.shop, admin);
 
   if (isInhouseMode()) {
     return { ok: false, error: "自社用モードでは課金不要です" };
@@ -165,11 +164,8 @@ export async function action({ request }: ActionFunctionArgs) {
     return { ok: false, error: "課金URLの取得に失敗しました" };
   }
 
-  // planCode を仮更新
-  await prisma.shop.update({
-    where: { id: shop.id },
-    data: { planCode: planKey },
-  });
+  // プランは承認から戻ったとき（/app/plan/callback）に、有効な契約を確かめてから保存する。
+  // ここで先に書くと、承認しなかったときも新しいプランのまま残る（#185 見直し P2）。
 
   // Shopify の課金承認ページへリダイレクト
   return redirect(confirmationUrl);

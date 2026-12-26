@@ -22,9 +22,15 @@ export function planPageMode(input: { inhouse: boolean; fullAccess: boolean; dev
   return { canChoosePlan: true, freeFullAccess: false, devStore: false };
 }
 
-/** appSubscriptionCreate の test。開発ストアは必ずテスト（請求されない）。それ以外は今までどおり。 */
+/**
+ * appSubscriptionCreate の test。開発ストアは必ずテスト（請求されない）。
+ * NODE_ENV が development / test のときもテスト。NODE_ENV が無いときは本番として扱う
+ * （server.js も無いときは production。render.yaml に NODE_ENV が無く、無いとふつうの店までテスト課金になっていた。#185 見直し P3）。
+ */
 export function billingTestCharge(input: { devStore: boolean; nodeEnv: string | undefined }): boolean {
-  return input.devStore || input.nodeEnv !== "production";
+  if (input.devStore) return true;
+  const env = (input.nodeEnv ?? "").trim().toLowerCase();
+  return env === "development" || env === "test";
 }
 
 /**
