@@ -34,6 +34,8 @@ import {
   EXTRA_LOCATION_USAGE_BILLING_ENABLED,
 } from "../utils/planFeatures.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
+import { isDevelopmentStore } from "../utils/devStore.server";
+import { billingTestCharge, planPageMode } from "../utils/planChoice";
 
 const SUBSCRIPTION_QUERY = `#graphql
   query CurrentSubscription {
@@ -66,9 +68,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const { admin, session } = await authenticate.admin(request);
   const shop = await resolveShop(session.shop, admin);
   const fullAccess = await getFullAccess(admin, session);
+  const inhouse = isInhouseMode();
+  // 開発ストアは全機能無料のまま、審査で課金の流れを見せられるようプランを選べるようにする（テスト課金）
+  const devStore = !inhouse && fullAccess ? await isDevelopmentStore(admin) : false;
+  const mode = planPageMode({ inhouse, fullAccess, devStore });
 
   let activeSubscriptions: { id: string; name: string; status: string; currentPeriodEnd: string }[] = [];
-  if (!fullAccess) {
+  if (mode.canChoosePlan) {
     try {
       const res = await admin.graphql(SUBSCRIPTION_QUERY);
       const json = await res.json() as {
@@ -83,10 +89,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const planCode = shop.planCode === "standard" ? "lite" : (shop.planCode ?? "lite");
   return {
     planCode,
-    planLabel: fullAccess
-      ? (isInhouseMode() ? "自社用（無制限）" : "全機能利用可能")
-      : planLabel(shop.planCode ?? planCode),
-    isInhouse: fullAccess,
+    planLabel: mode.devStore
+      ? "開発ストア（全機能・テスト課金）"
+      : fullAccess
+        ? (inhouse ? "自社用（無制限）" : "全機能利用可能")
+        : planLabel(shop.planCode ?? planCode),
+    isInhouse: inhouse,
+    fullAccess,
+    canChoosePlan: mode.canChoosePlan,
+    devStore: mode.devStore,
     activeSubscriptions,
     litePlan: BILLING_PLANS.lite,
     proPlan: BILLING_PLANS.pro,
@@ -119,7 +130,8 @@ export async function action({ request }: ActionFunctionArgs) {
     variables: {
       name: planConfig.name,
       returnUrl,
-      test: process.env.NODE_ENV !== "production",
+      // 開発ストアは必ずテスト課金（請求されない）。ふつうの店は今までどおり
+      test: billingTestCharge({ devStore: await isDevelopmentStore(admin), nodeEnv: process.env.NODE_ENV }),
       lineItems: [
         {
           plan: {
@@ -170,6 +182,9 @@ export default function PlanPage() {
     planCode,
     planLabel: label,
     isInhouse,
+    fullAccess,
+    canChoosePlan,
+    devStore,
     activeSubscriptions,
     litePlan,
     proPlan,
@@ -184,7 +199,7 @@ export default function PlanPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const q = location.search || "";
-  const isPro = isInhouse || planCode === "pro" || planCode === "unlimited";
+  const isPro = (fullAccess && !devStore) || planCode === "pro" || planCode === "unlimited";
   const isLite = planCode === "lite" || planCode === "standard";
   const actionError = fetcher.data && "error" in fetcher.data ? fetcher.data.error : null;
 
@@ -213,10 +228,18 @@ export default function PlanPage() {
               </InlineStack>
 
               {isInhouse && (
-                <Text tone="subdued" as="p">自社用モードのため課金は不要です。全機能が利用可能です。</Text>
+                <Text tone="subdued" as="p">自社用のため料金はかかりません。すべての機能を使えます。</Text>
               )}
 
-              {!isInhouse && activeSubscriptions.length > 0 && (
+              {!isInhouse && fullAccess && !devStore && (
+                <Text tone="subdued" as="p">この店は、すべての機能を無料で使えます。</Text>
+              )}
+
+              {devStore && (
+                <Text tone="subdued" as="p">開発ストアのため、すべての機能を無料で使えます。プランを選ぶとテスト課金になり、請求はされません。</Text>
+              )}
+
+              {canChoosePlan && activeSubscriptions.length > 0 && (
                 <BlockStack gap="100">
                   {activeSubscriptions.map((sub) => (
                     <Text key={sub.id} tone="subdued" as="p">
@@ -226,7 +249,7 @@ export default function PlanPage() {
                 </BlockStack>
               )}
 
-              {!isInhouse && activeSubscriptions.length === 0 && (
+              {canChoosePlan && activeSubscriptions.length === 0 && (
                 <Text tone="subdued" as="p">有効なサブスクリプションがありません。下記からプランを選択してください。</Text>
               )}
             </BlockStack>
@@ -239,7 +262,7 @@ export default function PlanPage() {
           description={
             extraLocationUsageBillingEnabled
               ? `Lite は${litePlan.maxLocations}ロケーションまで、Pro は${proPlan.maxLocations}ロケーションまで。追加ロケーションは1件あたり $${extraLocationPriceUsd}/月です。`
-              : "現在の請求は下記の月額定額のみです（Shopify Billing の recurring charge）。"
+              : "月額の定額です。Shopify の請求にまとめてお支払いいただきます。"
           }
         >
           <BlockStack gap="400">
@@ -251,8 +274,8 @@ export default function PlanPage() {
                 priceDetail={`${litePlan.priceNote}（$${litePlan.amount}）`}
                 summary={liteFeatures.map((f) => f.label).join("・")}
                 features={liteFeatures}
-                isCurrent={!isInhouse && isLite}
-                isInhouse={isInhouse}
+                isCurrent={canChoosePlan && isLite}
+                canChoosePlan={canChoosePlan}
                 fetcher={fetcher}
               />
               <PlanCard
@@ -262,8 +285,8 @@ export default function PlanPage() {
                 priceDetail={`${proPlan.priceNote}（$${proPlan.amount}）`}
                 summary="全機能（売上サマリー・入店数報告・予算管理 含む）"
                 features={proFeatures}
-                isCurrent={!isInhouse && isPro}
-                isInhouse={isInhouse}
+                isCurrent={canChoosePlan && isPro}
+                canChoosePlan={canChoosePlan}
                 fetcher={fetcher}
               />
             </div>
@@ -276,8 +299,6 @@ export default function PlanPage() {
                 <Banner tone="info">
                   <Text as="p">
                     ロケーション数の目安は Lite {litePlan.maxLocations} / Pro {proPlan.maxLocations} です。
-                    追加ロケーションの従量課金（予定単価 ${extraLocationPriceUsd}/月）は未実装のため、
-                    現状の Shopify 請求は上記定額のみです。上限の強制ゲートもありません。
                   </Text>
                 </Banner>
               )}
@@ -327,7 +348,7 @@ function PlanCard({
   summary,
   features,
   isCurrent,
-  isInhouse,
+  canChoosePlan,
   fetcher,
 }: {
   planKey: "lite" | "pro";
@@ -337,7 +358,7 @@ function PlanCard({
   summary: string;
   features: { key: string; label: string }[];
   isCurrent: boolean;
-  isInhouse: boolean;
+  canChoosePlan: boolean;
   fetcher: ReturnType<typeof useFetcher<typeof action>>;
 }) {
   return (
@@ -356,7 +377,7 @@ function PlanCard({
             <List.Item key={f.key}>{f.label}</List.Item>
           ))}
         </List>
-        {!isInhouse && (
+        {canChoosePlan && (
           isCurrent ? (
             <Text as="p" tone="subdued">このプランを利用中です。</Text>
           ) : (

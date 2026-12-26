@@ -1,0 +1,45 @@
+/**
+ * 料金プランの画面で「プランを選べるか」「課金をテストにするか」を決める（app.plan.tsx から使う）。
+ *
+ * - 自社用（APP_DISTRIBUTION=inhouse）: 課金しない。プランは選べない
+ * - 開発ストア: 全機能は無料のまま、プランは選べる（審査の店で課金の流れを見せるため）。課金は必ずテスト
+ * - CUSTOM_APP_STORE_IDS の店: 全機能無料。プランは選べない
+ * - ふつうの店: プランを選べる。課金は本番（NODE_ENV=production 以外ではテスト）
+ */
+export type PlanPageMode = {
+  /** プランのボタン・契約中の表示を出すか */
+  canChoosePlan: boolean;
+  /** 「全機能を無料で使える」の案内を出すか */
+  freeFullAccess: boolean;
+  /** 開発ストアの案内（テスト課金）を出すか */
+  devStore: boolean;
+};
+
+export function planPageMode(input: { inhouse: boolean; fullAccess: boolean; devStore: boolean }): PlanPageMode {
+  if (input.inhouse) return { canChoosePlan: false, freeFullAccess: true, devStore: false };
+  if (input.devStore) return { canChoosePlan: true, freeFullAccess: true, devStore: true };
+  if (input.fullAccess) return { canChoosePlan: false, freeFullAccess: true, devStore: false };
+  return { canChoosePlan: true, freeFullAccess: false, devStore: false };
+}
+
+/** appSubscriptionCreate の test。開発ストアは必ずテスト（請求されない）。それ以外は今までどおり。 */
+export function billingTestCharge(input: { devStore: boolean; nodeEnv: string | undefined }): boolean {
+  return input.devStore || input.nodeEnv !== "production";
+}
+
+/**
+ * 課金の承認から戻ったとき、保存してよいプランを返す。
+ * URL の plan だけで決めず、Shopify の有効な契約（ACTIVE）の名前がそのプランと合うときだけ返す
+ * （承認しなかった・URL を直に開いたときにプランが変わらないように）。合わなければ null。
+ */
+export function confirmedPlanFromSubscriptions(
+  requested: string | null,
+  subscriptions: ReadonlyArray<{ name?: string | null; status?: string | null }>,
+  planNames: { lite: string; pro: string }
+): "lite" | "pro" | null {
+  const plan = requested === "pro" ? "pro" : requested === "lite" || requested === "standard" ? "lite" : null;
+  if (!plan) return null;
+  const want = planNames[plan];
+  const ok = subscriptions.some((s) => s?.status === "ACTIVE" && s?.name === want);
+  return ok ? plan : null;
+}
