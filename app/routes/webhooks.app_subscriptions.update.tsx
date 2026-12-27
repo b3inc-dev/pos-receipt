@@ -5,6 +5,7 @@
  *
  * - 有効な契約が無ければ planCode を null（契約なし）にする
  * - 応答に errors がある・契約の一覧を読めないときは何も変えない（200 を返す）
+ * - 手で unlimited にした店・テスト課金の契約があるのに開発ストアと分からない店は変えない
  * - 自社用（inhouse）は課金しないので何もしない
  */
 import type { ActionFunctionArgs } from "react-router";
@@ -12,7 +13,7 @@ import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { BILLING_PLANS, isInhouseMode } from "../utils/planFeatures.server";
 import { isDevelopmentStore } from "../utils/devStore.server";
-import { planFromActiveSubscriptions, readActiveSubscriptions } from "../utils/planChoice";
+import { planCodeAfterSubscriptionUpdate, readActiveSubscriptions } from "../utils/planChoice";
 
 const ACTIVE_SUBSCRIPTIONS_QUERY = `#graphql
   query SubscriptionWebhookActive {
@@ -43,14 +44,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return new Response();
     }
     const devStore = await isDevelopmentStore(admin);
-    const plan = planFromActiveSubscriptions(
+    const next = planCodeAfterSubscriptionUpdate({
+      current: dbShop.planCode,
       subs,
-      { lite: BILLING_PLANS.lite.name, pro: BILLING_PLANS.pro.name },
-      { devStore }
-    );
-    if ((dbShop.planCode === "standard" ? "lite" : dbShop.planCode) !== plan) {
-      await prisma.shop.update({ where: { id: dbShop.id }, data: { planCode: plan } });
-      console.info("[webhooks.app_subscriptions.update] planCode", dbShop.planCode ?? "null", "->", plan ?? "null");
+      devStore,
+      planNames: { lite: BILLING_PLANS.lite.name, pro: BILLING_PLANS.pro.name },
+    });
+    if (next.change) {
+      await prisma.shop.update({ where: { id: dbShop.id }, data: { planCode: next.plan } });
+      console.info("[webhooks.app_subscriptions.update] planCode", dbShop.planCode ?? "null", "->", next.plan ?? "null");
     }
   } catch (err) {
     // 失敗しても 200 を返す（Shopify はやり直すが、読めないままなら変えない）。理由だけログに出す
