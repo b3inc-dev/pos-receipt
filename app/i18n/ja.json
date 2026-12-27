@@ -7,5 +7,14 @@
     "back": "戻る",
     "close": "閉じる",
     "updatedAt": "{{time}} 更新"
+  },
+  "nav": {
+    "home": "ホーム",
+    "receipts": "レシート",
+    "settlement": "精算",
+    "stores": "店舗",
+    "salesSummary": "売上サマリー",
+    "budget": "予算",
+    "system": "システム"
   }
 }

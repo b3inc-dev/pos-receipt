@@ -6,6 +6,8 @@
  */
 import { useLocation } from "react-router";
 import { AdminStyle, AppNavBarView } from "./admin-ui";
+import { useI18n } from "./I18nProvider";
+import { ADMIN_NAV_ITEMS } from "../utils/adminNav";
 
 /** グループに属するパス（アクティブ判定用） */
 const GROUP_PATHS: Record<string, string[]> = {
@@ -55,21 +57,12 @@ const GROUP_PATHS: Record<string, string[]> = {
   ],
 };
 
-const NAV_ITEMS = [
-  { path: "/app", label: "ホーム" },
-  { path: "/app/receipt-layouts", label: "レシート" },
-  { path: "/app/settlement-settings", label: "精算" },
-  { path: "/app/settings", label: "店舗" },
-  { path: "/app/sales-summary", label: "売上サマリー" },
-  { path: "/app/budget-management", label: "予算" },
-  { path: "/app/general-settings", label: "システム" },
-];
-
 export function AppNavBar() {
   const location = useLocation();
   const search = location.search || "";
+  const { t } = useI18n();
 
-  const items = NAV_ITEMS.map((item) => ({ ...item, match: GROUP_PATHS[item.path] }));
+  const items = ADMIN_NAV_ITEMS.map((item) => ({ path: item.path, label: t(item.labelKey), match: GROUP_PATHS[item.path] }));
 
   return (
     <>

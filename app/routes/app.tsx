@@ -9,7 +9,8 @@ import { LoadingIndicator } from "../components/admin-ui";
 import { AppNavBar } from "../components/AppNavBar";
 import { isInhouseMode } from "../utils/planFeatures.server";
 import { localeFromRequest } from "../utils/i18n";
-import { I18nProvider } from "../components/I18nProvider";
+import { I18nProvider, useI18n } from "../components/I18nProvider";
+import { ADMIN_NAV_ITEMS } from "../utils/adminNav";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
@@ -35,6 +36,22 @@ export function ErrorBoundary() {
  * - 上部メニュー（AppNavBar）は s-app-nav の直下
  * - meta[shopify-api-key] は使わない（他アプリ同様。AppProvider が data-api-key で script に渡す）
  */
+/** 左のサイドメニュー（言葉は辞書の nav.*。I18nProvider の中で描く） */
+function AppSideNav() {
+  const { t } = useI18n();
+  return (
+    // @ts-expect-error s-app-nav / s-link は polaris.js の Web コンポーネント
+    <s-app-nav>
+      {ADMIN_NAV_ITEMS.map((item) => (
+        // @ts-expect-error s-link は polaris.js の Web コンポーネント
+        <s-link key={item.path} href={item.path} {...(item.path === "/app" ? { rel: "home" } : {})}>
+          {t(item.labelKey)}
+        </s-link>
+      ))}
+    </s-app-nav>
+  );
+}
+
 export default function AppLayout() {
   const { apiKey, memberCardEnabled, locale } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
@@ -45,16 +62,7 @@ export default function AppLayout() {
       <I18nProvider initialLocale={locale}>
       <LoadingIndicator loading={isLoading} />
       {/* 左サイドバー用（管理画面でアプリ選択時に下部などに出すメニュー）※他アプリ同様 href はパスのみ */}
-      {/* @ts-expect-error s-app-nav / s-link は polaris.js の Web コンポーネント */}
-      <s-app-nav>
-        <s-link href="/app" rel="home">ホーム</s-link>
-        <s-link href="/app/receipt-layouts">レシート</s-link>
-        <s-link href="/app/settlement-settings">精算</s-link>
-        <s-link href="/app/settings">店舗</s-link>
-        <s-link href="/app/sales-summary">売上サマリー</s-link>
-        <s-link href="/app/budget-management">予算</s-link>
-        <s-link href="/app/general-settings">システム</s-link>
-      </s-app-nav>
+      <AppSideNav />
       {/* 上部メニュー（s-app-nav が表示されない環境用・常に表示） */}
       <AppNavBar />
       <Outlet />

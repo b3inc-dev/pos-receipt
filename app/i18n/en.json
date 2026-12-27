@@ -7,5 +7,14 @@
     "back": "Back",
     "close": "Close",
     "updatedAt": "Updated {{time}}"
+  },
+  "nav": {
+    "home": "Home",
+    "receipts": "Receipts",
+    "settlement": "Settlement",
+    "stores": "Stores",
+    "salesSummary": "Sales summary",
+    "budget": "Budget",
+    "system": "System"
   }
 }
