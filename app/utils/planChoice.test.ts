@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { billingTestCharge, confirmedPlanFromSubscriptions, planPageMode, remainingTrialDays } from "./planChoice";
+import { billingTestCharge, confirmedPlanFromSubscriptions, planFromActiveSubscriptions, planPageMode, planCodeAfterSubscriptionUpdate, readActiveSubscriptions, remainingTrialDays } from "./planChoice";
 
 describe("planPageMode", () => {
   it("自社用はプランを選べない", () => {
@@ -68,6 +68,64 @@ describe("confirmedPlanFromSubscriptions", () => {
   });
 });
 
+describe("planFromActiveSubscriptions", () => {
+  const names = { lite: "Liteプラン", pro: "Proプラン" };
+  it("解約して有効な契約が無ければ null", () => {
+    assert.equal(planFromActiveSubscriptions([], names, { devStore: false }), null);
+    assert.equal(
+      planFromActiveSubscriptions([{ name: "Proプラン", status: "CANCELLED", test: false }], names, { devStore: false }),
+      null
+    );
+  });
+  it("Pro と Lite の両方があれば Pro", () => {
+    const subs = [
+      { name: "Liteプラン", status: "ACTIVE", test: false },
+      { name: "Proプラン", status: "ACTIVE", test: false },
+    ];
+    assert.equal(planFromActiveSubscriptions(subs, names, { devStore: false }), "pro");
+  });
+  it("Pro を解約して Lite だけ残れば Lite", () => {
+    assert.equal(
+      planFromActiveSubscriptions([{ name: "Liteプラン", status: "ACTIVE", test: false }], names, { devStore: false }),
+      "lite"
+    );
+  });
+  it("テスト課金はふつうの店では数えない", () => {
+    assert.equal(
+      planFromActiveSubscriptions([{ name: "Proプラン", status: "ACTIVE", test: true }], names, { devStore: false }),
+      null
+    );
+    assert.equal(
+      planFromActiveSubscriptions([{ name: "Proプラン", status: "ACTIVE", test: true }], names, { devStore: true }),
+      "pro"
+    );
+  });
+});
+
+describe("readActiveSubscriptions（#186 見直し P2）", () => {
+  it("errors があり data が null なら null（契約なしにしない）", () => {
+    assert.equal(readActiveSubscriptions({ errors: [{ message: "Throttled" }], data: null }), null);
+  });
+  it("errors があれば data があっても null", () => {
+    assert.equal(
+      readActiveSubscriptions({ errors: [{ message: "x" }], data: { currentAppInstallation: { activeSubscriptions: [] } } }),
+      null
+    );
+  });
+  it("currentAppInstallation が無ければ null", () => {
+    assert.equal(readActiveSubscriptions({ data: { currentAppInstallation: null } }), null);
+    assert.equal(readActiveSubscriptions({ data: {} }), null);
+    assert.equal(readActiveSubscriptions(null), null);
+  });
+  it("一覧が空なら []（本当に契約なし）", () => {
+    assert.deepEqual(readActiveSubscriptions({ data: { currentAppInstallation: { activeSubscriptions: [] } } }), []);
+  });
+  it("一覧があればそのまま返す", () => {
+    const subs = [{ name: "Pro", status: "ACTIVE", test: false }];
+    assert.deepEqual(readActiveSubscriptions({ data: { currentAppInstallation: { activeSubscriptions: subs } } }), subs);
+  });
+});
+
 describe("remainingTrialDays（T さんの決定 12/26 18:13）", () => {
   const now = new Date("2027-01-20T00:00:00Z");
   it("承認された契約がまだ無ければ 14 日", () => {
@@ -104,5 +162,34 @@ describe("remainingTrialDays とテスト課金（#185 見直し P3）", () => {
   });
   it("開発ストアではテスト課金の契約も数える", () => {
     assert.equal(remainingTrialDays(old, now, 14, { devStore: true }), 0);
+  });
+});
+
+describe("planCodeAfterSubscriptionUpdate（契約が変わった通知）", () => {
+  const planNames = { lite: "Lite", pro: "Pro" };
+  const pro = { name: "Pro", status: "ACTIVE", test: false };
+  it("手で unlimited にした店は触らない", () => {
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "unlimited", subs: [], devStore: "no", planNames }).change, false);
+  });
+  it("契約の一覧を読めないときは変えない", () => {
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "pro", subs: null, devStore: "no", planNames }).change, false);
+  });
+  it("テスト課金の契約があるのに開発ストアか分からないときは変えない", () => {
+    const subs = [{ name: "Pro", status: "ACTIVE", test: true }];
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "pro", subs, devStore: "unknown", planNames }).change, false);
+  });
+  it("開発ストアでない店のテスト課金は数えない（null に）。開発ストアなら数える", () => {
+    const subs = [{ name: "Pro", status: "ACTIVE", test: true }];
+    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "pro", subs, devStore: "no", planNames }), { change: true, plan: null });
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "pro", subs, devStore: "yes", planNames }).change, false);
+  });
+  it("解約して契約が無くなれば null", () => {
+    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "pro", subs: [], devStore: "no", planNames }), { change: true, plan: null });
+  });
+  it("Lite から Pro に変われば pro、同じなら変えない（standard は lite と同じ）", () => {
+    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "lite", subs: [pro], devStore: "no", planNames }), { change: true, plan: "pro" });
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "pro", subs: [pro], devStore: "no", planNames }).change, false);
+    const lite = [{ name: "Lite", status: "ACTIVE", test: false }];
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "standard", subs: lite, devStore: "no", planNames }).change, false);
   });
 });

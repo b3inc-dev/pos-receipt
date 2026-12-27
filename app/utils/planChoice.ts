@@ -54,6 +54,41 @@ export function confirmedPlanFromSubscriptions(
   return ok ? plan : null;
 }
 
+/**
+ * 有効な契約から、いまのプランを決める（app_subscriptions/update の Webhook から使う）。
+ * Pro と Lite の両方があれば Pro。テスト課金の契約は開発ストアでだけ数える。どれも無ければ null（契約なし）。
+ */
+export function planFromActiveSubscriptions(
+  subscriptions: ReadonlyArray<{ name?: string | null; status?: string | null; test?: boolean | null }>,
+  planNames: { lite: string; pro: string },
+  options: { devStore: boolean }
+): "lite" | "pro" | null {
+  const counted = subscriptions.filter(
+    (s) => s?.status === "ACTIVE" && (options.devStore || s?.test === false)
+  );
+  if (counted.some((s) => s?.name === planNames.pro)) return "pro";
+  if (counted.some((s) => s?.name === planNames.lite)) return "lite";
+  return null;
+}
+
+export type ActiveSubscriptionRow = { name?: string | null; status?: string | null; test?: boolean | null };
+
+/**
+ * activeSubscriptions の応答から契約の一覧を取り出す。
+ * GraphQL の errors がある・data が無い・currentAppInstallation が無い・一覧が配列でないときは null
+ * （「読めなかった」。契約なしの [] とは分ける。null のときはプランを変えない — #186 見直し P2）。
+ */
+export function readActiveSubscriptions(json: unknown): ActiveSubscriptionRow[] | null {
+  if (!json || typeof json !== "object") return null;
+  const j = json as {
+    errors?: unknown;
+    data?: { currentAppInstallation?: { activeSubscriptions?: unknown } | null } | null;
+  };
+  if (Array.isArray(j.errors) ? j.errors.length > 0 : j.errors != null) return null;
+  const subs = j.data?.currentAppInstallation?.activeSubscriptions;
+  return Array.isArray(subs) ? (subs as ActiveSubscriptionRow[]) : null;
+}
+
 /** 無料期間を数えはじめる契約（承認された契約）。DECLINED・PENDING は承認されていないので数えない。 */
 const TRIAL_COUNTED_STATUSES = new Set(["ACTIVE", "ACCEPTED", "CANCELLED", "EXPIRED", "FROZEN"]);
 
@@ -82,4 +117,29 @@ export function remainingTrialDays(
   if (first === null) return totalDays;
   const elapsed = Math.floor((now.getTime() - first) / DAY_MS);
   return Math.max(0, Math.min(totalDays, totalDays - elapsed));
+}
+
+/**
+ * 契約が変わった通知（app_subscriptions/update）で planCode をどうするか。
+ * - 手で unlimited にした店は触らない（#186 見直し P3）
+ * - 契約の一覧を読めない（null）ときは変えない（#186 見直し P2）
+ * - テスト課金の契約があるのに開発ストアか分からない（読めない）ときは変えない（#186 見直し P3）
+ * - それ以外は有効な契約から決める（無ければ null）。今と同じなら変えない
+ */
+export function planCodeAfterSubscriptionUpdate(input: {
+  current: string | null | undefined;
+  subs: ActiveSubscriptionRow[] | null;
+  /** 開発ストアか（読めないときは "unknown"） */
+  devStore: "yes" | "no" | "unknown";
+  planNames: { lite: string; pro: string };
+}): { change: false; reason: string } | { change: true; plan: "lite" | "pro" | null } {
+  if (input.current === "unlimited") return { change: false, reason: "unlimited の店は触らない" };
+  if (input.subs === null) return { change: false, reason: "契約の一覧を読めない" };
+  if (input.devStore === "unknown" && input.subs.some((s) => s.test === true)) {
+    return { change: false, reason: "テスト課金の契約があり、開発ストアか分からない" };
+  }
+  // 開発ストアでない店のテスト課金は数えない（planFromActiveSubscriptions の決まり）
+  const plan = planFromActiveSubscriptions(input.subs, input.planNames, { devStore: input.devStore === "yes" });
+  const current = input.current === "standard" ? "lite" : (input.current ?? null);
+  return current === plan ? { change: false, reason: "今と同じ" } : { change: true, plan };
 }
