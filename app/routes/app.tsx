@@ -8,7 +8,7 @@ import { authenticate } from "../shopify.server";
 import { LoadingIndicator } from "../components/admin-ui";
 import { AppNavBar } from "../components/AppNavBar";
 import { isInhouseMode } from "../utils/planFeatures.server";
-import { localeFromRequestUrl } from "../utils/i18n";
+import { localeFromRequest } from "../utils/i18n";
 import { I18nProvider } from "../components/I18nProvider";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -18,7 +18,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     apiKey: process.env.SHOPIFY_API_KEY ?? "",
     memberCardEnabled: isInhouseMode(),
     // スタッフの言語（埋め込みの locale）。辞書に移した言葉だけが切りかわる（T さんの決定 12/27）
-    locale: localeFromRequestUrl(request.url),
+    locale: localeFromRequest(request.url, request.headers.get("Cookie")),
   };
 };
 

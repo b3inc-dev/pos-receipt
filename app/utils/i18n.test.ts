@@ -1,6 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createTranslator, dictionaryKeys, localeFromRequestUrl, resolveLocale } from "./i18n";
+import {
+  createTranslator,
+  dictionaryKeys,
+  localeFromCookieHeader,
+  localeFromRequest,
+  localeFromRequestUrl,
+  resolveLocale,
+} from "./i18n";
 import ja from "../i18n/ja.json";
 
 describe("resolveLocale（スタッフの言語）", () => {
@@ -11,10 +18,20 @@ describe("resolveLocale（スタッフの言語）", () => {
     assert.equal(resolveLocale("en-US"), "en");
     assert.equal(resolveLocale("EN_gb"), "en");
   });
-  it("無い・ほかの言語は日本語（今までの表示を変えない）", () => {
+  it("無い・空・読めないは日本語（①）", () => {
     assert.equal(resolveLocale(undefined), "ja");
     assert.equal(resolveLocale(""), "ja");
-    assert.equal(resolveLocale("fr"), "ja");
+    assert.equal(resolveLocale("??"), "ja");
+  });
+  it("ja・en 以外の言語は英語（②）", () => {
+    assert.equal(resolveLocale("fr"), "en");
+    assert.equal(resolveLocale("zh-CN"), "en");
+  });
+  it("URL に locale が無ければ、保っている cookie の言語（⑤）", () => {
+    assert.equal(localeFromRequest("https://x.test/app?shop=a", "a=1; pos_receipt_locale=en"), "en");
+    assert.equal(localeFromRequest("https://x.test/app?shop=a&locale=ja", "pos_receipt_locale=en"), "ja");
+    assert.equal(localeFromRequest("https://x.test/app?shop=a", "a=1"), "ja");
+    assert.equal(localeFromCookieHeader("pos_receipt_locale="), null);
   });
   it("埋め込みの URL の locale を読む", () => {
     assert.equal(localeFromRequestUrl("https://x.test/app?shop=a&locale=en-US"), "en");
@@ -37,7 +54,7 @@ describe("辞書", () => {
         save: "保存",
         back: "戻る",
         close: "閉じる",
-        updatedAt: "{time} 更新",
+        updatedAt: "{{time}} 更新",
       },
     });
   });
@@ -50,10 +67,10 @@ describe("createTranslator", () => {
     assert.equal(tJa("common.cancel"), "キャンセル");
     assert.equal(tEn("common.cancel"), "Cancel");
   });
-  it("{name} を置きかえる。足りない {name} はそのまま", () => {
+  it("{{name}} を置きかえる（④）。足りない {{name}} はそのまま", () => {
     assert.equal(tJa("common.updatedAt", { time: "10:05" }), "10:05 更新");
     assert.equal(tEn("common.updatedAt", { time: "10:05" }), "Updated 10:05");
-    assert.equal(tJa("common.updatedAt"), "{time} 更新");
+    assert.equal(tJa("common.updatedAt"), "{{time}} 更新");
   });
   it("無いキーはキーそのもの", () => {
     assert.equal(tEn("nothing.here"), "nothing.here");

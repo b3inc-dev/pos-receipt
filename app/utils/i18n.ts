@@ -3,8 +3,9 @@
  *
  * - 管理画面はスタッフの言語（埋め込みアプリに Shopify が渡す locale）で自動。ボタンは作らない。
  * - 辞書は app/i18n/ja.json・en.json。新しいライブラリは入れない。
- * - 日本語が基準。英語に無いキーは日本語、どちらにも無いキーはキーそのものを出す。
- * - ja / en 以外の言語は、今は日本語（今までの表示を変えないため）。
+ * 全アプリ共通の決め方（とりまとめ 2026-12-27）:
+ *   ① 言語が無い・空・読めない → ja ② ja・en 以外（fr など）→ en ③ 辞書に無いキー → 日本語
+ *   ④ 差し込みは {{name}}（Shopify の locales と同じ） ⑤ 一度分かった言語は画面を移っても保つ（cookie）
  *
  * POS（POS UI extension の i18n）とテーマ（locales）は別の PR で同じキーの考え方にそろえる。
  */
@@ -19,19 +20,46 @@ type Dict = { [key: string]: string | Dict };
 
 const DICTIONARIES: Record<AppLocale, Dict> = { ja: ja as Dict, en: en as Dict };
 
-/** Shopify の locale（"ja", "ja-JP", "en-US" など）を、このアプリの言語にする。分からなければ日本語。 */
+/** 一度分かった言語を、画面を移っても保つための cookie の名前（⑤） */
+export const LOCALE_COOKIE = "pos_receipt_locale";
+
+/**
+ * Shopify の locale（"ja", "ja-JP", "en-US", "fr" など）を、このアプリの言語にする。
+ * 無い・空・読めない → ja（①）、ja・en 以外の言語 → en（②）。
+ */
 export function resolveLocale(raw: string | null | undefined): AppLocale {
   const base = String(raw ?? "").trim().toLowerCase().split(/[-_]/)[0];
-  return (SUPPORTED_LOCALES as readonly string[]).includes(base) ? (base as AppLocale) : DEFAULT_LOCALE;
+  if (!/^[a-z]{2,3}$/.test(base)) return DEFAULT_LOCALE;
+  return base === "ja" ? "ja" : "en";
 }
 
-/** 埋め込みアプリの URL の locale から言語を決める（無ければ日本語） */
-export function localeFromRequestUrl(url: string): AppLocale {
-  try {
-    return resolveLocale(new URL(url).searchParams.get("locale"));
-  } catch {
-    return DEFAULT_LOCALE;
+/** cookie の文字列から、保っている言語を読む。無ければ null。 */
+export function localeFromCookieHeader(cookieHeader: string | null | undefined): AppLocale | null {
+  for (const part of String(cookieHeader ?? "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === LOCALE_COOKIE) {
+      const val = decodeURIComponent(v.join("=")).trim();
+      return val ? resolveLocale(val) : null;
+    }
   }
+  return null;
+}
+
+/** 言語の決め方: 埋め込みの URL の locale → 保っている cookie → ja */
+export function localeFromRequest(url: string, cookieHeader?: string | null): AppLocale {
+  let fromUrl: string | null = null;
+  try {
+    fromUrl = new URL(url).searchParams.get("locale");
+  } catch {
+    fromUrl = null;
+  }
+  if (fromUrl && fromUrl.trim()) return resolveLocale(fromUrl);
+  return localeFromCookieHeader(cookieHeader) ?? DEFAULT_LOCALE;
+}
+
+/** 埋め込みアプリの URL の locale から言語を決める（cookie を見ない版） */
+export function localeFromRequestUrl(url: string): AppLocale {
+  return localeFromRequest(url, null);
 }
 
 function lookup(dict: Dict, key: string): string | undefined {
@@ -45,10 +73,10 @@ function lookup(dict: Dict, key: string): string | undefined {
 
 export type TranslateVars = Record<string, string | number>;
 
-/** {name} を vars で置きかえる。vars に無い {name} はそのまま残す。 */
+/** {{name}} を vars で置きかえる（④）。vars に無い {{name}} はそのまま残す。 */
 function interpolate(text: string, vars?: TranslateVars): string {
   if (!vars) return text;
-  return text.replace(/\{(\w+)\}/g, (m, name: string) =>
+  return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, name: string) =>
     Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : m,
   );
 }

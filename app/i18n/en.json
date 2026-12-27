@@ -6,6 +6,6 @@
     "save": "Save",
     "back": "Back",
     "close": "Close",
-    "updatedAt": "Updated {time}"
+    "updatedAt": "Updated {{time}}"
   }
 }
