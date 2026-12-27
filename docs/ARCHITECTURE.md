@@ -121,6 +121,15 @@ app/routes/api.special-refunds.*           … 特殊返金 API
 app/routes/webhooks.orders.updated.tsx     … キャッシュ・metafield
 ```
 
+### 6.1 言葉の切り替え（日本語・英語）
+
+T さんの決定（2026-12-27 8:12）: ボタンは作らず、管理画面はスタッフの言語（埋め込みの `locale`）、お客様に見える物はお店／お客様の言語で自動。
+
+- 管理画面: 辞書 `app/i18n/ja.json`・`en.json`、関数 `app/utils/i18n.ts`（`createTranslator`・`resolveLocale`）、画面では `useI18n()`（`app/components/I18nProvider.tsx`）。新しいライブラリは使わない。
+- 言語の決め方: サーバーは URL の `locale`、ブラウザでは App Bridge の `shopify.config.locale`。ja / en 以外は日本語。
+- 日本語の表示は 1 文字も変えない。`app/utils/i18n.test.ts` で ja.json の中身を固定し、ja と en のキーがそろっていることを確かめる。
+- 進め方: ① 仕組み（この節）→ ② 画面ごとに文を辞書に移す → ③ 英訳（Claude が訳し、とりまとめ側の Claude が見直す）。POS（POS UI extension の i18n）とテーマ（locales）は別の PR。
+
 ## 7. デプロイ
 
 | 経路 | 内容 |

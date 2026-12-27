@@ -1,0 +1,11 @@
+{
+  "common": {
+    "loading": "Loading…",
+    "reload": "Reload",
+    "cancel": "Cancel",
+    "save": "Save",
+    "back": "Back",
+    "close": "Close",
+    "updatedAt": "Updated {time}"
+  }
+}
