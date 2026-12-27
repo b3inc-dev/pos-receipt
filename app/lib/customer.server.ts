@@ -293,6 +293,7 @@ export async function getMemberIdByLineId(
       await wait(MEMBER_CARD_YIELD_STEP_MS);
       yielded += MEMBER_CARD_YIELD_STEP_MS;
     }
+    return yielded;
   };
 
   /**
@@ -312,6 +313,7 @@ export async function getMemberIdByLineId(
     let cursor: string | null = null;
     let pageCount = 0;
     let seen = 0;
+    let yieldedMs = 0;
     // 長い表づくりの間に鍵が切れないよう、一定の間隔で取り直す（取り直しに失敗したら今の鍵で続ける）。
     let scanAdmin = admin;
     let adminAt = startedScan;
@@ -361,11 +363,12 @@ export async function getMemberIdByLineId(
         if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) break;
         cursor = pageInfo.endCursor;
         pageCount++;
-        await paceByBudget(json);
+        yieldedMs += await paceByBudget(json);
       }
       console.info(
         base ? "[member-card] Index refreshed:" : "[member-card] Index built:",
-        fieldLabel(field), map.size, "ids,", seen, "read,", pageCount + 1, "pages,", now() - startedScan, "ms"
+        fieldLabel(field), map.size, "ids,", seen, "read,", pageCount + 1, "pages,", now() - startedScan, "ms,",
+        "waited for settlement", Math.round(yieldedMs / 1000), "s"
       );
       return base
         ? { builtAt: base.builtAt, refreshedAt: startedScan, map }

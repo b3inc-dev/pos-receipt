@@ -140,7 +140,8 @@ export function runSettlementGraphqlSerial<T>(shopId: string, fn: () => Promise<
 }
 
 /**
- * 精算・売上サマリーの読み込みが動いている（または終わってすぐの間）か。
+ * 精算・売上サマリーの読み込みが動いている（または画面の集計が終わって 1.5 秒の間）か。
+ * 店を分けずに全店を数える（会員証は自社用の 1 店だけで、Shopify の枠も店ごとだが、どの店でも動いていれば待つ側に倒す）。
  * 会員証の表づくりなど、急がない読み込みはこの間待つ（2026-12-27 会員証の全件読み込みが集計とぶつかった件）。
  */
 export function settlementWorkActive(): boolean {
