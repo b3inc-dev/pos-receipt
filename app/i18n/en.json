@@ -12,9 +12,9 @@
     "home": "Home",
     "receipts": "Receipts",
     "settlement": "Settlement",
-    "stores": "Stores",
+    "stores": "Locations",
     "salesSummary": "Sales summary",
     "budget": "Budget",
-    "system": "System"
+    "system": "Settings"
   }
 }

@@ -63,6 +63,21 @@ export function localeFromRequest(url: string, cookieHeader?: string | null): Ap
   return localeFromCookieHeader(cookieHeader) ?? DEFAULT_LOCALE;
 }
 
+/**
+ * 埋め込みの URL に locale があるときだけ、その言語を返す（無ければ null）。
+ * 管理画面はこれだけで決める。App Bridge の値や cookie では変えない（#193 見直し:
+ * App Bridge が既定の en-US を返すと、日本語のスタッフのメニューが英語になるため）。
+ */
+export function localeFromUrlParam(url: string): AppLocale | null {
+  let fromUrl: string | null = null;
+  try {
+    fromUrl = new URL(url).searchParams.get("locale");
+  } catch {
+    return null;
+  }
+  return fromUrl && fromUrl.trim() ? resolveLocale(fromUrl) : null;
+}
+
 /** 埋め込みアプリの URL の locale から言語を決める（cookie を見ない版） */
 export function localeFromRequestUrl(url: string): AppLocale {
   return localeFromRequest(url, null);

@@ -8,7 +8,7 @@ import { authenticate } from "../shopify.server";
 import { LoadingIndicator } from "../components/admin-ui";
 import { AppNavBar } from "../components/AppNavBar";
 import { isInhouseMode } from "../utils/planFeatures.server";
-import { localeFromRequest } from "../utils/i18n";
+import { localeFromUrlParam } from "../utils/i18n";
 import { I18nProvider, useI18n } from "../components/I18nProvider";
 import { ADMIN_NAV_ITEMS } from "../utils/adminNav";
 
@@ -18,8 +18,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     shop: new URL(request.url).searchParams.get("shop") ?? "",
     apiKey: process.env.SHOPIFY_API_KEY ?? "",
     memberCardEnabled: isInhouseMode(),
-    // スタッフの言語（埋め込みの locale）。辞書に移した言葉だけが切りかわる（T さんの決定 12/27）
-    locale: localeFromRequest(request.url, request.headers.get("Cookie")),
+    // スタッフの言語は埋め込みの URL の locale だけで決める（無ければ null → 前の画面の言語のまま、最初は ja）。
+    // 辞書に移した言葉だけが切りかわる（T さんの決定 12/27）。cookie・App Bridge の値は見ない（#193 見直し）
+    urlLocale: localeFromUrlParam(request.url),
   };
 };
 
@@ -53,13 +54,13 @@ function AppSideNav() {
 }
 
 export default function AppLayout() {
-  const { apiKey, memberCardEnabled, locale } = useLoaderData<typeof loader>();
+  const { apiKey, memberCardEnabled, urlLocale } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const isLoading = navigation.state === "loading";
 
   return (
     <AppProvider embedded apiKey={apiKey}>
-      <I18nProvider initialLocale={locale}>
+      <I18nProvider urlLocale={urlLocale}>
       <LoadingIndicator loading={isLoading} />
       {/* 左サイドバー用（管理画面でアプリ選択時に下部などに出すメニュー）※他アプリ同様 href はパスのみ */}
       <AppSideNav />
