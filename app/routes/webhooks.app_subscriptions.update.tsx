@@ -12,7 +12,7 @@ import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { BILLING_PLANS, isInhouseMode } from "../utils/planFeatures.server";
-import { isDevelopmentStore } from "../utils/devStore.server";
+import { developmentStoreState } from "../utils/devStore.server";
 import { planCodeAfterSubscriptionUpdate, readActiveSubscriptions } from "../utils/planChoice";
 
 const ACTIVE_SUBSCRIPTIONS_QUERY = `#graphql
@@ -43,7 +43,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       console.warn("[webhooks.app_subscriptions.update] activeSubscriptions を読めなかったので変えない", shop);
       return new Response();
     }
-    const devStore = await isDevelopmentStore(admin);
+    const devStore = await developmentStoreState(admin);
     const next = planCodeAfterSubscriptionUpdate({
       current: dbShop.planCode,
       subs,
@@ -53,6 +53,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     if (next.change) {
       await prisma.shop.update({ where: { id: dbShop.id }, data: { planCode: next.plan } });
       console.info("[webhooks.app_subscriptions.update] planCode", dbShop.planCode ?? "null", "->", next.plan ?? "null");
+    } else {
+      console.info("[webhooks.app_subscriptions.update] planCode は変えない:", next.reason, "/", dbShop.planCode ?? "null");
     }
   } catch (err) {
     // 失敗しても 200 を返す（Shopify はやり直すが、読めないままなら変えない）。理由だけログに出す

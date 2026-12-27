@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   DEV_ONLY_GENERAL_SETTING_KEYS,
+  developmentStoreState,
   isDevelopmentStore,
   keepDevOnlySettings,
   requireDevelopmentStore,
@@ -79,5 +80,16 @@ describe("requireDevelopmentStore", () => {
     ]) {
       await assert.rejects(requireDevelopmentStore(admin), (e: unknown) => e instanceof Response && e.status === 404);
     }
+  });
+});
+
+describe("developmentStoreState（はい・いいえ・分からない）", () => {
+  it("true は yes、false は no", async () => {
+    assert.equal(await developmentStoreState(adminReturning({ data: { shop: { plan: { partnerDevelopment: true } } } })), "yes");
+    assert.equal(await developmentStoreState(adminReturning({ data: { shop: { plan: { partnerDevelopment: false } } } })), "no");
+  });
+  it("読めない・失敗は unknown", async () => {
+    assert.equal(await developmentStoreState(adminReturning({ errors: [{ message: "x" }], data: null })), "unknown");
+    assert.equal(await developmentStoreState({ graphql: async () => { throw new Error("401"); } }), "unknown");
   });
 });

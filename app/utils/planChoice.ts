@@ -123,19 +123,23 @@ export function remainingTrialDays(
  * 契約が変わった通知（app_subscriptions/update）で planCode をどうするか。
  * - 手で unlimited にした店は触らない（#186 見直し P3）
  * - 契約の一覧を読めない（null）ときは変えない（#186 見直し P2）
- * - テスト課金の契約があるのに開発ストアと分からない（読めない）ときは変えない（#186 見直し P3）
+ * - テスト課金の契約があるのに開発ストアか分からない（読めない）ときは変えない（#186 見直し P3）
  * - それ以外は有効な契約から決める（無ければ null）。今と同じなら変えない
  */
 export function planCodeAfterSubscriptionUpdate(input: {
   current: string | null | undefined;
   subs: ActiveSubscriptionRow[] | null;
-  devStore: boolean;
+  /** 開発ストアか（読めないときは "unknown"） */
+  devStore: "yes" | "no" | "unknown";
   planNames: { lite: string; pro: string };
-}): { change: false } | { change: true; plan: "lite" | "pro" | null } {
-  if (input.current === "unlimited") return { change: false };
-  if (input.subs === null) return { change: false };
-  if (!input.devStore && input.subs.some((s) => s.test === true)) return { change: false };
-  const plan = planFromActiveSubscriptions(input.subs, input.planNames, { devStore: input.devStore });
+}): { change: false; reason: string } | { change: true; plan: "lite" | "pro" | null } {
+  if (input.current === "unlimited") return { change: false, reason: "unlimited の店は触らない" };
+  if (input.subs === null) return { change: false, reason: "契約の一覧を読めない" };
+  if (input.devStore === "unknown" && input.subs.some((s) => s.test === true)) {
+    return { change: false, reason: "テスト課金の契約があり、開発ストアか分からない" };
+  }
+  // 開発ストアでない店のテスト課金は数えない（planFromActiveSubscriptions の決まり）
+  const plan = planFromActiveSubscriptions(input.subs, input.planNames, { devStore: input.devStore === "yes" });
   const current = input.current === "standard" ? "lite" : (input.current ?? null);
-  return current === plan ? { change: false } : { change: true, plan };
+  return current === plan ? { change: false, reason: "今と同じ" } : { change: true, plan };
 }

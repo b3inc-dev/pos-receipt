@@ -169,22 +169,27 @@ describe("planCodeAfterSubscriptionUpdate（契約が変わった通知）", () 
   const planNames = { lite: "Lite", pro: "Pro" };
   const pro = { name: "Pro", status: "ACTIVE", test: false };
   it("手で unlimited にした店は触らない", () => {
-    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "unlimited", subs: [], devStore: false, planNames }), { change: false });
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "unlimited", subs: [], devStore: "no", planNames }).change, false);
   });
   it("契約の一覧を読めないときは変えない", () => {
-    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "pro", subs: null, devStore: false, planNames }), { change: false });
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "pro", subs: null, devStore: "no", planNames }).change, false);
   });
-  it("テスト課金の契約があるのに開発ストアと分からないときは変えない", () => {
+  it("テスト課金の契約があるのに開発ストアか分からないときは変えない", () => {
     const subs = [{ name: "Pro", status: "ACTIVE", test: true }];
-    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "pro", subs, devStore: false, planNames }), { change: false });
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "pro", subs, devStore: "unknown", planNames }).change, false);
+  });
+  it("開発ストアでない店のテスト課金は数えない（null に）。開発ストアなら数える", () => {
+    const subs = [{ name: "Pro", status: "ACTIVE", test: true }];
+    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "pro", subs, devStore: "no", planNames }), { change: true, plan: null });
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "pro", subs, devStore: "yes", planNames }).change, false);
   });
   it("解約して契約が無くなれば null", () => {
-    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "pro", subs: [], devStore: false, planNames }), { change: true, plan: null });
+    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "pro", subs: [], devStore: "no", planNames }), { change: true, plan: null });
   });
   it("Lite から Pro に変われば pro、同じなら変えない（standard は lite と同じ）", () => {
-    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "lite", subs: [pro], devStore: false, planNames }), { change: true, plan: "pro" });
-    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "pro", subs: [pro], devStore: false, planNames }), { change: false });
+    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "lite", subs: [pro], devStore: "no", planNames }), { change: true, plan: "pro" });
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "pro", subs: [pro], devStore: "no", planNames }).change, false);
     const lite = [{ name: "Lite", status: "ACTIVE", test: false }];
-    assert.deepEqual(planCodeAfterSubscriptionUpdate({ current: "standard", subs: lite, devStore: false, planNames }), { change: false });
+    assert.equal(planCodeAfterSubscriptionUpdate({ current: "standard", subs: lite, devStore: "no", planNames }).change, false);
   });
 });

@@ -20,14 +20,26 @@ type AdminGraphql = { graphql: (query: string) => Promise<Response> };
 
 /** 開発ストアのときだけ true。失敗・読めないときは false。 */
 export async function isDevelopmentStore(admin: AdminGraphql): Promise<boolean> {
+  return (await developmentStoreState(admin)) === "yes";
+}
+
+/**
+ * 開発ストアかを「はい・いいえ・分からない」で返す。読めない・失敗したときは "unknown"。
+ * 分からないときに止めたい所（課金の通知など）で使う。
+ */
+export async function developmentStoreState(admin: AdminGraphql): Promise<"yes" | "no" | "unknown"> {
   try {
     const res = await admin.graphql(DEV_STORE_PLAN_QUERY);
     const json = (await res.json()) as {
+      errors?: unknown;
       data?: { shop?: { plan?: { partnerDevelopment?: unknown } | null } | null } | null;
     };
-    return json?.data?.shop?.plan?.partnerDevelopment === true;
+    const v = json?.data?.shop?.plan?.partnerDevelopment;
+    if (v === true) return "yes";
+    if (v === false) return "no";
+    return "unknown";
   } catch {
-    return false;
+    return "unknown";
   }
 }
 
