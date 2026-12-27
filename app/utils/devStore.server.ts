@@ -34,6 +34,8 @@ export async function developmentStoreState(admin: AdminGraphql): Promise<"yes" 
       errors?: unknown;
       data?: { shop?: { plan?: { partnerDevelopment?: unknown } | null } | null } | null;
     };
+    // 応答に errors があるときは、data が一部あっても「分からない」にする（#186 見直し P3）
+    if (Array.isArray(json?.errors) ? json.errors.length > 0 : json?.errors != null) return "unknown";
     const plan = json?.data?.shop?.plan;
     if (plan?.partnerDevelopment === true) return "yes";
     if (plan?.partnerDevelopment === false) return "no";
