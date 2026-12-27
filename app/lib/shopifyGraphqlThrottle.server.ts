@@ -139,5 +139,13 @@ export function runSettlementGraphqlSerial<T>(shopId: string, fn: () => Promise<
   return settlementQueue.run(shopId, backgroundContext.getStore() ?? false, fn);
 }
 
+/**
+ * 精算・売上サマリーの読み込みが動いている（または終わってすぐの間）か。
+ * 会員証の表づくりなど、急がない読み込みはこの間待つ（2026-12-27 会員証の全件読み込みが集計とぶつかった件）。
+ */
+export function settlementWorkActive(): boolean {
+  return settlementQueue.size() > 0;
+}
+
 export const SETTLEMENT_THROTTLED_USER_MESSAGE =
   "混雑しています。しばらくしてからお試しください。";

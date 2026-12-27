@@ -9,6 +9,7 @@ import { memberMetafieldValues, type MemberMetafieldNode } from "../utils/member
 import { lineFieldFilterState, markFieldNotFilterable } from "./memberCardFieldFilter.server";
 import {
   adminGraphqlWithRetry,
+  settlementWorkActive,
   sleep,
   ThrottledExhaustedError,
   type AdminGraphqlClient,
@@ -154,7 +155,10 @@ export const MEMBER_CARD_MISS_REFRESH_MS = 2 * 60 * 1000;
 /** 読み足すときに前の時刻からさかのぼる幅（時計のずれ・反映の遅れの分）。 */
 const INCREMENTAL_OVERLAP_MS = 10 * 60 * 1000;
 /** 表づくりは Shopify の枠がこの割合より少なくなったら、戻るまで待つ（精算・売上サマリーの分を残す）。 */
-export const MEMBER_CARD_BUDGET_FLOOR = 0.5;
+export const MEMBER_CARD_BUDGET_FLOOR = 0.8;
+/** 精算・売上の読み込みが動いている間、表づくりが待つ間隔と、1 ページで待つ上限 */
+export const MEMBER_CARD_YIELD_STEP_MS = 1000;
+export const MEMBER_CARD_YIELD_CAP_MS = 2 * 60 * 1000;
 /** 枠が戻るのを 1 回で待つ上限（restoreRate から床まで戻る時間を計算して待つ。ふつうは 10 秒以内）。 */
 const BUDGET_WAIT_CAP_MS = 30 * 1000;
 /** 1 回の問い合わせが表を待つ時間。過ぎたら「混雑」を返す。 */
@@ -220,6 +224,8 @@ export async function getMemberIdByLineId(
     /** 表づくりの途中で鍵を取り直すための関数（route では unauthenticated.admin(shop)）。無ければ admin を使い続ける。 */
     freshAdmin?: () => Promise<Pick<AdminApiContext, "graphql">>;
     adminRefreshMs?: number;
+    /** 精算・売上の読み込みが動いているか（動いている間は表づくりを待つ）。試験で差しかえる。 */
+    moneyWorkActive?: () => boolean;
   } = {}
 ): Promise<GetMemberIdResponse> {
   if (!lineUserId?.trim()) {
@@ -235,6 +241,7 @@ export async function getMemberIdByLineId(
   const fullRebuildMs = options.fullRebuildMs ?? MEMBER_CARD_FULL_REBUILD_MS;
   const missRefreshMs = options.missRefreshMs ?? MEMBER_CARD_MISS_REFRESH_MS;
   const adminRefreshMs = options.adminRefreshMs ?? MEMBER_CARD_ADMIN_REFRESH_MS;
+  const moneyWorkActive = options.moneyWorkActive ?? settlementWorkActive;
   const query = customersQuery(fields);
   const lineVariables = lineFieldSelections(fields).variables;
   const lineIdNorm = lineUserId.trim().toLowerCase();
@@ -280,6 +287,12 @@ export async function getMemberIdByLineId(
       }
     }
     if (waitFor > 0) await wait(waitFor);
+    // 精算・売上の読み込みが動いている間は、次のページを読まずに待つ（集計を先にする。1 ページで最大 2 分）
+    let yielded = 0;
+    while (moneyWorkActive() && yielded < MEMBER_CARD_YIELD_CAP_MS) {
+      await wait(MEMBER_CARD_YIELD_STEP_MS);
+      yielded += MEMBER_CARD_YIELD_STEP_MS;
+    }
   };
 
   /**
