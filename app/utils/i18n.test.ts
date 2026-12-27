@@ -32,6 +32,8 @@ describe("resolveLocale（スタッフの言語）", () => {
     assert.equal(localeFromRequest("https://x.test/app?shop=a&locale=ja", "pos_receipt_locale=en"), "ja");
     assert.equal(localeFromRequest("https://x.test/app?shop=a", "a=1"), "ja");
     assert.equal(localeFromCookieHeader("pos_receipt_locale="), null);
+    assert.equal(localeFromCookieHeader("pos_receipt_locale=%E3"), null);
+    assert.equal(localeFromRequest("https://x.test/app", "pos_receipt_locale=%E3"), "ja");
   });
   it("埋め込みの URL の locale を読む", () => {
     assert.equal(localeFromRequestUrl("https://x.test/app?shop=a&locale=en-US"), "en");

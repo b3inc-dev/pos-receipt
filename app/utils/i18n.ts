@@ -38,7 +38,13 @@ export function localeFromCookieHeader(cookieHeader: string | null | undefined):
   for (const part of String(cookieHeader ?? "").split(";")) {
     const [k, ...v] = part.trim().split("=");
     if (k === LOCALE_COOKIE) {
-      const val = decodeURIComponent(v.join("=")).trim();
+      let val: string;
+      try {
+        val = decodeURIComponent(v.join("=")).trim();
+      } catch {
+        // 壊れた cookie（%E3 だけなど）で画面全体をエラーにしない（#191 見直し P3）
+        return null;
+      }
       return val ? resolveLocale(val) : null;
     }
   }
