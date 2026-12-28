@@ -1,35 +1,27 @@
 /**
  * 管理画面の言葉（app/utils/i18n.ts）を画面で使うための入れ物。
- * サーバーは URL の locale → cookie で決め、ブラウザでは App Bridge の shopify.config.locale（スタッフの言語）に合わせる。
- * 分かった言語は cookie に残し、locale が来ない画面の移動・読み込み直しでも同じ言語で出す（⑤）。
+ * 言語は埋め込みの URL の locale（スタッフの言語）だけで決める。URL に locale が無い画面の移動では、
+ * 前の画面の言語をそのまま使う（⑤。ブラウザの中だけで保つ）。最初から分からなければ ja（①）。
+ * App Bridge の shopify.config.locale では変えず、cookie にも書かない（#193 見直し:
+ * App Bridge が既定の en-US を返すと、URL が ja でも日本語のスタッフのメニューが英語になるため）。
  */
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import {
-  createTranslator,
-  DEFAULT_LOCALE,
-  LOCALE_COOKIE,
-  resolveLocale,
-  type AppLocale,
-  type Translate,
-} from "../utils/i18n";
+import { createTranslator, DEFAULT_LOCALE, type AppLocale, type Translate } from "../utils/i18n";
 
 type I18nValue = { locale: AppLocale; t: Translate };
 
 const I18nContext = createContext<I18nValue>({ locale: DEFAULT_LOCALE, t: createTranslator(DEFAULT_LOCALE) });
 
-export function I18nProvider({ initialLocale, children }: { initialLocale: AppLocale; children: ReactNode }) {
-  const [locale, setLocale] = useState<AppLocale>(initialLocale);
+/** URL の locale が来たときだけ言語を変え、来ないときは今の言語を保つ */
+export function nextLocale(current: AppLocale, urlLocale: AppLocale | null): AppLocale {
+  return urlLocale ?? current;
+}
+
+export function I18nProvider({ urlLocale, children }: { urlLocale: AppLocale | null; children: ReactNode }) {
+  const [locale, setLocale] = useState<AppLocale>(urlLocale ?? DEFAULT_LOCALE);
   useEffect(() => {
-    const fromAppBridge = (globalThis as { shopify?: { config?: { locale?: string } } }).shopify?.config?.locale;
-    const next = fromAppBridge ? resolveLocale(fromAppBridge) : initialLocale;
-    setLocale(next);
-    try {
-      // 埋め込み（別ドメインの iframe）でも残るよう SameSite=None・Secure・Partitioned。残らない環境では毎回 App Bridge に合わせる
-      document.cookie = `${LOCALE_COOKIE}=${next}; Path=/; Max-Age=31536000; SameSite=None; Secure; Partitioned`;
-    } catch {
-      /* cookie が使えない環境 */
-    }
-  }, [initialLocale]);
+    setLocale((current) => nextLocale(current, urlLocale));
+  }, [urlLocale]);
   const value = useMemo(() => ({ locale, t: createTranslator(locale) }), [locale]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }

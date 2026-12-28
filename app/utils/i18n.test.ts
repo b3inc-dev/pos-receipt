@@ -9,6 +9,7 @@ import {
   resolveLocale,
 } from "./i18n";
 import ja from "../i18n/ja.json";
+import { ADMIN_NAV_ITEMS } from "./adminNav";
 
 describe("resolveLocale（スタッフの言語）", () => {
   it("ja / ja-JP は日本語、en / en-US は英語", () => {
@@ -58,6 +59,15 @@ describe("辞書", () => {
         close: "閉じる",
         updatedAt: "{{time}} 更新",
       },
+      nav: {
+        home: "ホーム",
+        receipts: "レシート",
+        settlement: "精算",
+        stores: "店舗",
+        salesSummary: "売上サマリー",
+        budget: "予算",
+        system: "システム",
+      },
     });
   });
 });
@@ -76,5 +86,27 @@ describe("createTranslator", () => {
   });
   it("無いキーはキーそのもの", () => {
     assert.equal(tEn("nothing.here"), "nothing.here");
+  });
+});
+
+describe("メニュー（言葉の切り替え ②）", () => {
+  it("日本語のメニューは辞書に移す前と 1 文字も変わらない（並びも同じ）", () => {
+    const t = createTranslator("ja");
+    assert.deepEqual(
+      ADMIN_NAV_ITEMS.map((i) => [i.path, t(i.labelKey)]),
+      [
+        ["/app", "ホーム"],
+        ["/app/receipt-layouts", "レシート"],
+        ["/app/settlement-settings", "精算"],
+        ["/app/settings", "店舗"],
+        ["/app/sales-summary", "売上サマリー"],
+        ["/app/budget-management", "予算"],
+        ["/app/general-settings", "システム"],
+      ],
+    );
+  });
+  it("英語のメニューはキーのまま出ない", () => {
+    const t = createTranslator("en");
+    for (const i of ADMIN_NAV_ITEMS) assert.notEqual(t(i.labelKey), i.labelKey);
   });
 });

@@ -126,7 +126,7 @@ app/routes/webhooks.orders.updated.tsx     … キャッシュ・metafield
 T さんの決定（2026-12-27 8:12）: ボタンは作らず、管理画面はスタッフの言語（埋め込みの `locale`）、お客様に見える物はお店／お客様の言語で自動。
 
 - 管理画面: 辞書 `app/i18n/ja.json`・`en.json`、関数 `app/utils/i18n.ts`（`createTranslator`・`resolveLocale`）、画面では `useI18n()`（`app/components/I18nProvider.tsx`）。新しいライブラリは使わない。
-- 言語の決め方（全アプリ共通・とりまとめ 12/27）: ① 無い・空・読めない → ja ② ja・en 以外 → en ③ 辞書に無いキー → 日本語 ④ 差し込みは `{{name}}` ⑤ 一度分かった言語は cookie `pos_receipt_locale` で保つ。サーバーは URL の `locale` → cookie、ブラウザでは App Bridge の `shopify.config.locale`。
+- 言語の決め方（全アプリ共通・とりまとめ 12/27）: ① 無い・空・読めない → ja ② ja・en 以外 → en ③ 辞書に無いキー → 日本語 ④ 差し込みは `{{name}}` ⑤ 一度分かった言語は画面を移っても保つ。管理画面では、埋め込みの URL の `locale` だけで決め、URL に無い画面の移動では前の画面の言語のまま（ブラウザの中だけで保つ）。App Bridge の `shopify.config.locale` では変えず、cookie にも書かない・読まない（App Bridge が既定の `en-US` を返すと日本語のスタッフが英語になるため。#193 見直し）。
 - 日本語の表示は 1 文字も変えない。`app/utils/i18n.test.ts` で ja.json の中身を固定し、ja と en のキーがそろっていることを確かめる。
 - 進め方: ① 仕組み（この節）→ ② 画面ごとに文を辞書に移す → ③ 英訳（Claude が訳し、とりまとめ側の Claude が見直す）。POS（POS UI extension の i18n）とテーマ（locales）は別の PR。
 
