@@ -79,5 +79,49 @@
       "open": "プライバシーポリシーを開く",
       "openGeneral": "一般設定を開く"
     }
+  },
+  "plan": {
+    "title": "料金プラン",
+    "current": {
+      "title": "現在のプラン",
+      "description": "ご契約中のプランと次回更新日を確認できます。",
+      "label": "プラン",
+      "inhouse": "自社用のため料金はかかりません。すべての機能を使えます。",
+      "free": "この店は、すべての機能を無料で使えます。",
+      "devStore": "開発ストアのため、すべての機能を無料で使えます。プランを選ぶとテスト課金になり、請求はされません。",
+      "subscription": "{{name}}（{{status}}）- 次回更新: {{date}}",
+      "none": "有効なサブスクリプションがありません。下記からプランを選択してください。"
+    },
+    "pricing": {
+      "title": "料金プラン",
+      "descriptionUsage": "Lite は{{lite}}ロケーションまで、Pro は{{pro}}ロケーションまで。追加ロケーションは1件あたり ${{price}}/月です。",
+      "descriptionFlat": "月額の定額です。{{trial}}Shopify の請求にまとめてお支払いいただきます。"
+    },
+    "trial": {
+      "full": "はじめの {{days}} 日間は無料です。",
+      "left": "無料期間は残り {{days}} 日です（プランを変えても日数は戻りません）。",
+      "ended": "無料期間は終わっています。"
+    },
+    "card": {
+      "priceSummary": "${{amount}}/月",
+      "priceDetail": "{{note}}（${{amount}}）",
+      "proSummary": "全機能（売上サマリー・入店数報告・予算管理 含む）",
+      "listSeparator": "・",
+      "current": "現在のプラン",
+      "using": "このプランを利用中です。",
+      "upgradePro": "Proプランにアップグレード",
+      "choose": "このプランを選択する"
+    },
+    "extra": {
+      "before": "プラン上限を超えるロケーションは1件あたり ",
+      "price": "${{price}}",
+      "after": "/月 の追加料金です。"
+    },
+    "locationGuide": "ロケーション数の目安は Lite {{lite}} / Pro {{pro}} です。",
+    "features": {
+      "lite": "Lite プランで利用可能な機能",
+      "pro": "Pro プランで利用可能な機能",
+      "proBadge": "Pro"
+    }
   }
 }

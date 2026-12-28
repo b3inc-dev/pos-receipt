@@ -41,7 +41,7 @@
     },
     "receipts": {
       "title": "Receipts",
-      "description": "Edit settings and designs for sales, gift, formal, and settlement receipts.",
+      "description": "Edit basic settings and designs for sales, gift, formal, settlement, and register check receipts.",
       "design": "Edit receipt designs",
       "printer": "Printer and print settings",
       "history": "Formal receipt history"
@@ -78,6 +78,50 @@
       "descriptionUnset": "No privacy policy URL is set. Add one in General settings.",
       "open": "View privacy policy",
       "openGeneral": "Go to General settings"
+    }
+  },
+  "plan": {
+    "title": "Pricing plans",
+    "current": {
+      "title": "Current plan",
+      "description": "See your current plan and next renewal date.",
+      "label": "Plan",
+      "inhouse": "This is an in-house app, so there is no charge. All features are available.",
+      "free": "This store can use all features for free.",
+      "devStore": "This is a development store, so all features are free. Choosing a plan creates a test charge, and you won't be billed.",
+      "subscription": "{{name}} ({{status}}) · Renews on {{date}}",
+      "none": "No active subscription. Choose a plan below."
+    },
+    "pricing": {
+      "title": "Pricing plans",
+      "descriptionUsage": "Lite covers up to {{lite}} locations and Pro up to {{pro}}. Each extra location is ${{price}}/month.",
+      "descriptionFlat": "Flat monthly fee. {{trial}}Billed through your Shopify invoice."
+    },
+    "trial": {
+      "full": "{{days}}-day free trial. ",
+      "left": "Free trial days left: {{days}} (changing plans doesn't reset this). ",
+      "ended": "Your free trial has ended. "
+    },
+    "card": {
+      "priceSummary": "${{amount}}/month",
+      "priceDetail": "{{note}} (${{amount}})",
+      "proSummary": "All features (including sales summaries, visitor count reports, and budgets)",
+      "listSeparator": ", ",
+      "current": "Current plan",
+      "using": "You're on this plan.",
+      "upgradePro": "Upgrade to Pro",
+      "choose": "Choose plan"
+    },
+    "extra": {
+      "before": "Each location beyond your plan's limit costs an extra ",
+      "price": "${{price}}",
+      "after": "/month."
+    },
+    "locationGuide": "Recommended locations: Lite {{lite}} / Pro {{pro}}.",
+    "features": {
+      "lite": "Lite plan features",
+      "pro": "Pro plan features",
+      "proBadge": "Pro"
     }
   }
 }

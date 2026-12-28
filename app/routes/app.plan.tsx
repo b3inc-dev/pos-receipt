@@ -33,7 +33,8 @@ import {
   EXTRA_LOCATION_USAGE_BILLING_ENABLED,
 } from "../utils/planFeatures.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
-import { createTranslator } from "../utils/i18n";
+import { trialText } from "../utils/planTrialText";
+import { useI18n } from "../components/I18nProvider";
 import { homePlanLabelKey } from "../utils/homePlanLabel";
 import { isDevelopmentStore } from "../utils/devStore.server";
 import { billingTestCharge, planPageMode, remainingTrialDays } from "../utils/planChoice";
@@ -126,10 +127,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const planCode = shop.planCode === "standard" ? "lite" : (shop.planCode ?? "lite");
   return {
     planCode,
-    planLabel: mode.devStore
-      ? createTranslator("ja")("home.plan.devStore")
-      : // プランの名前は辞書の 1 か所から（#195 見直し P3）。この画面はまだ日本語だけ
-        createTranslator("ja")(homePlanLabelKey({ fullAccess, inhouse, planCode: shop.planCode ?? planCode })),
+    // プランの名前は辞書のキーで返し、画面で t() する（#197 見直し P3）
+    planLabelKey: mode.devStore
+      ? "home.plan.devStore"
+      : homePlanLabelKey({ fullAccess, inhouse, planCode: shop.planCode ?? planCode }),
     isInhouse: inhouse,
     fullAccess,
     canChoosePlan: mode.canChoosePlan,
@@ -147,14 +148,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
   };
 }
 
-/** 料金プランの説明に入れる無料期間の文。プランを変えても付き直らない（T さんの決定 12/26 18:13）。 */
-function trialText(total: number, left: number | null): string {
-  // 読めなかったとき（または全機能を無料で使える店）は、無料の日数を書かない（#185 見直し P3）
-  if (left === null) return "";
-  if (left >= total) return `はじめの ${total} 日間は無料です。`;
-  if (left > 0) return `無料期間は残り ${left} 日です（プランを変えても日数は戻りません）。`;
-  return "無料期間は終わっています。";
-}
 
 // ── Action（サブスクリプション作成 → confirmationUrl へリダイレクト） ──────────
 
@@ -239,7 +232,7 @@ export async function action({ request }: ActionFunctionArgs) {
 export default function PlanPage() {
   const {
     planCode,
-    planLabel: label,
+    planLabelKey,
     isInhouse,
     fullAccess,
     canChoosePlan,
@@ -259,6 +252,7 @@ export default function PlanPage() {
   const fetcher = useFetcher<typeof action>();
   const location = useLocation();
   const navigate = useNavigate();
+  const { t } = useI18n();
   const q = location.search || "";
   const isPro = (fullAccess && !devStore) || planCode === "pro" || planCode === "unlimited";
   const isLite = planCode === "lite" || planCode === "standard";
@@ -266,7 +260,7 @@ export default function PlanPage() {
 
   return (
     <PolarisPageWrapper>
-    <Page title="料金プラン" backAction={{ content: "ホーム", onAction: () => navigate("/app" + q) }}>
+    <Page title={t("plan.title")} backAction={{ content: t("nav.home"), onAction: () => navigate("/app" + q) }}>
       <SystemPageNav memberCardEnabled={memberCardEnabled} />
       <Layout>
         {/* エラー */}
@@ -278,40 +272,44 @@ export default function PlanPage() {
 
         {/* ── 現在のプラン ── */}
         <Layout.AnnotatedSection
-          title="現在のプラン"
-          description="ご契約中のプランと次回更新日を確認できます。"
+          title={t("plan.current.title")}
+          description={t("plan.current.description")}
         >
           <Card>
             <BlockStack gap="300">
               <InlineStack align="space-between" blockAlign="center">
-                <Text variant="headingMd" as="h2">プラン</Text>
-                <Badge tone={isPro ? "success" : "info"}>{label}</Badge>
+                <Text variant="headingMd" as="h2">{t("plan.current.label")}</Text>
+                <Badge tone={isPro ? "success" : "info"}>{t(planLabelKey)}</Badge>
               </InlineStack>
 
               {isInhouse && (
-                <Text tone="subdued" as="p">自社用のため料金はかかりません。すべての機能を使えます。</Text>
+                <Text tone="subdued" as="p">{t("plan.current.inhouse")}</Text>
               )}
 
               {!isInhouse && fullAccess && !devStore && (
-                <Text tone="subdued" as="p">この店は、すべての機能を無料で使えます。</Text>
+                <Text tone="subdued" as="p">{t("plan.current.free")}</Text>
               )}
 
               {devStore && (
-                <Text tone="subdued" as="p">開発ストアのため、すべての機能を無料で使えます。プランを選ぶとテスト課金になり、請求はされません。</Text>
+                <Text tone="subdued" as="p">{t("plan.current.devStore")}</Text>
               )}
 
               {canChoosePlan && activeSubscriptions.length > 0 && (
                 <BlockStack gap="100">
                   {activeSubscriptions.map((sub) => (
                     <Text key={sub.id} tone="subdued" as="p">
-                      {sub.name}（{sub.status}）- 次回更新: {sub.currentPeriodEnd?.slice(0, 10) ?? "—"}
+                      {t("plan.current.subscription", {
+                        name: sub.name,
+                        status: sub.status,
+                        date: sub.currentPeriodEnd?.slice(0, 10) ?? "—",
+                      })}
                     </Text>
                   ))}
                 </BlockStack>
               )}
 
               {canChoosePlan && activeSubscriptions.length === 0 && (
-                <Text tone="subdued" as="p">有効なサブスクリプションがありません。下記からプランを選択してください。</Text>
+                <Text tone="subdued" as="p">{t("plan.current.none")}</Text>
               )}
             </BlockStack>
           </Card>
@@ -319,11 +317,15 @@ export default function PlanPage() {
 
         {/* ── 料金プラン（定額 Billing のみ。追加ロケ従量は未実装） ── */}
         <Layout.AnnotatedSection
-          title="料金プラン"
+          title={t("plan.pricing.title")}
           description={
             extraLocationUsageBillingEnabled
-              ? `Lite は${litePlan.maxLocations}ロケーションまで、Pro は${proPlan.maxLocations}ロケーションまで。追加ロケーションは1件あたり $${extraLocationPriceUsd}/月です。`
-              : `月額の定額です。${trialText(trialDays, trialDaysLeft)}Shopify の請求にまとめてお支払いいただきます。`
+              ? t("plan.pricing.descriptionUsage", {
+                  lite: litePlan.maxLocations,
+                  pro: proPlan.maxLocations,
+                  price: extraLocationPriceUsd,
+                })
+              : t("plan.pricing.descriptionFlat", { trial: trialText(t, trialDays, trialDaysLeft) })
           }
         >
           <BlockStack gap="400">
@@ -331,9 +333,9 @@ export default function PlanPage() {
               <PlanCard
                 planKey="lite"
                 name={litePlan.name}
-                priceSummary={`$${litePlan.amount}/月`}
-                priceDetail={`${litePlan.priceNote}（$${litePlan.amount}）`}
-                summary={liteFeatures.map((f) => f.label).join("・")}
+                priceSummary={t("plan.card.priceSummary", { amount: litePlan.amount })}
+                priceDetail={t("plan.card.priceDetail", { note: litePlan.priceNote, amount: litePlan.amount })}
+                summary={liteFeatures.map((f) => f.label).join(t("plan.card.listSeparator"))}
                 features={liteFeatures}
                 isCurrent={canChoosePlan && isLite}
                 canChoosePlan={canChoosePlan}
@@ -342,9 +344,9 @@ export default function PlanPage() {
               <PlanCard
                 planKey="pro"
                 name={proPlan.name}
-                priceSummary={`$${proPlan.amount}/月`}
-                priceDetail={`${proPlan.priceNote}（$${proPlan.amount}）`}
-                summary="全機能（売上サマリー・入店数報告・予算管理 含む）"
+                priceSummary={t("plan.card.priceSummary", { amount: proPlan.amount })}
+                priceDetail={t("plan.card.priceDetail", { note: proPlan.priceNote, amount: proPlan.amount })}
+                summary={t("plan.card.proSummary")}
                 features={proFeatures}
                 isCurrent={canChoosePlan && isPro}
                 canChoosePlan={canChoosePlan}
@@ -354,12 +356,12 @@ export default function PlanPage() {
             <Box paddingBlockStart="200">
               {extraLocationUsageBillingEnabled ? (
                 <Text as="p" tone="subdued">
-                  プラン上限を超えるロケーションは1件あたり <strong>${extraLocationPriceUsd}</strong>/月 の追加料金です。
+                  {t("plan.extra.before")}<strong>{t("plan.extra.price", { price: extraLocationPriceUsd })}</strong>{t("plan.extra.after")}
                 </Text>
               ) : (
                 <Banner tone="info">
                   <Text as="p">
-                    ロケーション数の目安は Lite {litePlan.maxLocations} / Pro {proPlan.maxLocations} です。
+                    {t("plan.locationGuide", { lite: litePlan.maxLocations, pro: proPlan.maxLocations })}
                   </Text>
                 </Banner>
               )}
@@ -370,7 +372,7 @@ export default function PlanPage() {
         {/* ── Lite で利用可能な機能 ── */}
         <Layout.Section>
           <BlockStack gap="300">
-            <Text variant="headingMd" as="h2">Lite プランで利用可能な機能</Text>
+            <Text variant="headingMd" as="h2">{t("plan.features.lite")}</Text>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: "12px" }}>
               {liteFeatures.map((f) => (
                 <FeatureCard key={f.key} title={f.label} />
@@ -383,8 +385,8 @@ export default function PlanPage() {
         <Layout.Section>
           <BlockStack gap="300">
             <InlineStack align="center" gap="200">
-              <Text variant="headingMd" as="h2">Pro プランで利用可能な機能</Text>
-              <Badge tone="info">Pro</Badge>
+              <Text variant="headingMd" as="h2">{t("plan.features.pro")}</Text>
+              <Badge tone="info">{t("plan.features.proBadge")}</Badge>
             </InlineStack>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: "12px" }}>
               {proFeatures.map((f) => (
@@ -422,12 +424,13 @@ function PlanCard({
   canChoosePlan: boolean;
   fetcher: ReturnType<typeof useFetcher<typeof action>>;
 }) {
+  const { t } = useI18n();
   return (
     <Card>
       <BlockStack gap="300">
         <InlineStack align="space-between" blockAlign="center">
           <Text variant="headingMd" as="h2">{name}</Text>
-          {isCurrent && <Badge tone="info">現在のプラン</Badge>}
+          {isCurrent && <Badge tone="info">{t("plan.card.current")}</Badge>}
         </InlineStack>
         <Text variant="headingLg" as="p">{priceSummary}</Text>
         <Text as="p" tone="subdued" variant="bodySm">{priceDetail}</Text>
@@ -440,12 +443,12 @@ function PlanCard({
         </List>
         {canChoosePlan && (
           isCurrent ? (
-            <Text as="p" tone="subdued">このプランを利用中です。</Text>
+            <Text as="p" tone="subdued">{t("plan.card.using")}</Text>
           ) : (
             <fetcher.Form method="post">
               <input type="hidden" name="plan" value={planKey} />
               <Button variant="primary" submit loading={fetcher.state === "submitting"}>
-                {planKey === "pro" ? "Proプランにアップグレード" : "このプランを選択する"}
+                {planKey === "pro" ? t("plan.card.upgradePro") : t("plan.card.choose")}
               </Button>
             </fetcher.Form>
           )
@@ -464,12 +467,13 @@ function FeatureCard({
   description?: string;
   pro?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <Card>
       <BlockStack gap="200">
         <InlineStack align="center" gap="200">
           <Text variant="headingSm" as="h3">{title}</Text>
-          {pro && <Badge tone="info">Pro</Badge>}
+          {pro && <Badge tone="info">{t("plan.features.proBadge")}</Badge>}
         </InlineStack>
         {description ? <Text as="p" tone="subdued" variant="bodySm">{description}</Text> : null}
       </BlockStack>
