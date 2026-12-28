@@ -132,6 +132,49 @@ describe("辞書", () => {
           openGeneral: "一般設定を開く",
         },
       },
+      plan: {
+        title: "料金プラン",
+        current: {
+          title: "現在のプラン",
+          description: "ご契約中のプランと次回更新日を確認できます。",
+          label: "プラン",
+          inhouse: "自社用のため料金はかかりません。すべての機能を使えます。",
+          free: "この店は、すべての機能を無料で使えます。",
+          devStore: "開発ストアのため、すべての機能を無料で使えます。プランを選ぶとテスト課金になり、請求はされません。",
+          subscription: "{{name}}（{{status}}）- 次回更新: {{date}}",
+          none: "有効なサブスクリプションがありません。下記からプランを選択してください。",
+        },
+        pricing: {
+          title: "料金プラン",
+          descriptionUsage: "Lite は{{lite}}ロケーションまで、Pro は{{pro}}ロケーションまで。追加ロケーションは1件あたり ${{price}}/月です。",
+          descriptionFlat: "月額の定額です。{{trial}}Shopify の請求にまとめてお支払いいただきます。",
+        },
+        trial: {
+          full: "はじめの {{days}} 日間は無料です。",
+          left: "無料期間は残り {{days}} 日です（プランを変えても日数は戻りません）。",
+          ended: "無料期間は終わっています。",
+        },
+        card: {
+          priceSummary: "${{amount}}/月",
+          priceDetail: "{{note}}（${{amount}}）",
+          proSummary: "全機能（売上サマリー・入店数報告・予算管理 含む）",
+          current: "現在のプラン",
+          using: "このプランを利用中です。",
+          upgradePro: "Proプランにアップグレード",
+          choose: "このプランを選択する",
+        },
+        extra: {
+          before: "プラン上限を超えるロケーションは1件あたり ",
+          price: "${{price}}",
+          after: "/月 の追加料金です。",
+        },
+        locationGuide: "ロケーション数の目安は Lite {{lite}} / Pro {{pro}} です。",
+        features: {
+          lite: "Lite プランで利用可能な機能",
+          pro: "Pro プランで利用可能な機能",
+          proBadge: "Pro",
+        },
+      },
     });
   });
 });
@@ -226,7 +269,9 @@ describe("プランの名前は辞書の 1 か所だけ（#195 見直し P3）",
   const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
   it("画面・API にプランの名前を直書きしない", async () => {
     const { readFileSync, readdirSync } = await import("node:fs");
-    const files = readdirSync("app/routes").filter((f) => /\.tsx?$/.test(f)).map((f) => `app/routes/${f}`);
+    const files = ["app/routes", "app/components"].flatMap((dir) =>
+      readdirSync(dir).filter((f) => /\.tsx?$/.test(f)).map((f) => `${dir}/${f}`),
+    );
     for (const f of files) {
       const src = stripComments(readFileSync(f, "utf8"));
       for (const name of NAMES) {
@@ -242,5 +287,43 @@ describe("プランの名前は辞書の 1 か所だけ（#195 見直し P3）",
       assert.ok(re.test(src), src);
     }
     assert.ok(!re.test("<Button>Liteプランにする</Button>"));
+  });
+});
+
+describe("辞書に移した画面に日本語の直書きが残らない（#195 見直し P3）", () => {
+  const JP = /[ぁ-んァ-ヶ一-龥]/;
+  const stripComments = (src: string) =>
+    src.replace(/\{\/\*[\s\S]*?\*\/\}/g, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  it("ホームとプランの画面の部品（loader・action を除く）", async () => {
+    const { readFileSync } = await import("node:fs");
+    for (const [file, from] of [
+      ["app/routes/app._index.tsx", "export default function AppIndex"],
+      ["app/routes/app.plan.tsx", "export default function PlanPage"],
+    ] as const) {
+      const src = readFileSync(file, "utf8");
+      const at = src.indexOf(from);
+      assert.ok(at > 0, `${file} に ${from} が無い`);
+      const ui = stripComments(src.slice(at));
+      const hit = ui.split("\n").find((line) => JP.test(line));
+      assert.equal(hit, undefined, `${file} に日本語の直書き: ${hit}`);
+    }
+  });
+});
+
+describe("プランの画面の無料期間の文（言葉の切り替え ②-3）", () => {
+  it("移す前と同じ日本語", async () => {
+    const { trialText } = await import("./planTrialText");
+    const t = createTranslator("ja");
+    assert.equal(trialText(t, 14, null), "");
+    assert.equal(trialText(t, 14, 14), "はじめの 14 日間は無料です。");
+    assert.equal(trialText(t, 14, 20), "はじめの 14 日間は無料です。");
+    assert.equal(trialText(t, 14, 3), "無料期間は残り 3 日です（プランを変えても日数は戻りません）。");
+    assert.equal(trialText(t, 14, 0), "無料期間は終わっています。");
+    assert.equal(
+      t("plan.pricing.descriptionFlat", { trial: trialText(t, 14, 3) }),
+      "月額の定額です。無料期間は残り 3 日です（プランを変えても日数は戻りません）。Shopify の請求にまとめてお支払いいただきます。",
+    );
+    assert.equal(t("plan.card.priceSummary", { amount: 9 }), "$9/月");
+    assert.equal(t("plan.current.subscription", { name: "Pro", status: "ACTIVE", date: "2027-01-10" }), "Pro（ACTIVE）- 次回更新: 2027-01-10");
   });
 });

@@ -8,8 +8,7 @@ export type HomePlanLabelKey =
   | "home.plan.full"
   | "home.plan.pro"
   | "home.plan.unlimited"
-  | "home.plan.lite"
-  | "home.plan.devStore";
+  | "home.plan.lite";
 
 export function homePlanLabelKey(opts: {
   fullAccess: boolean;
