@@ -17,7 +17,9 @@ import {
 } from "@shopify/polaris";
 import { authenticate } from "../shopify.server";
 import { resolveShop } from "../utils/shopResolver.server";
-import { planLabel, getFullAccess, isInhouseMode } from "../utils/planFeatures.server";
+import { getFullAccess, isInhouseMode } from "../utils/planFeatures.server";
+import { homePlanLabelKey } from "../utils/homePlanLabel";
+import { useI18n } from "../components/I18nProvider";
 import {
   getAppSetting,
   GENERAL_SETTINGS_KEY,
@@ -36,9 +38,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const isDevStore = await isDevelopmentStore(admin);
   return {
     planCode: shop.planCode === "standard" ? "lite" : (shop.planCode ?? "lite"),
-    planLabel: fullAccess
-      ? (isInhouseMode() ? "自社用（無制限）" : "全機能利用可能")
-      : planLabel(shop.planCode),
+    // 言葉は画面で辞書から出す（言葉の切り替え ②）。決め方は前と同じ
+    planLabelKey: homePlanLabelKey({ fullAccess, inhouse: isInhouseMode(), planCode: shop.planCode }),
     isInhouse: fullAccess,
     distribution: isInhouseMode() ? "inhouse" : "public",
     privacyPolicyUrl,
@@ -47,10 +48,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export default function AppIndex() {
-  const { planCode, planLabel: label, isInhouse, distribution, privacyPolicyUrl, isDevStore } =
+  const { planCode, planLabelKey, isInhouse, distribution, privacyPolicyUrl, isDevStore } =
     useLoaderData<typeof loader>();
   const location = useLocation();
   const navigate = useNavigate();
+  const { t } = useI18n();
   const isPro = isInhouse || planCode === "pro" || planCode === "unlimited";
   const q = location.search || "";
 
@@ -58,35 +60,35 @@ export default function AppIndex() {
 
   return (
     <PolarisPageWrapper>
-      <Page title="ホーム">
+      <Page title={t("nav.home")}>
         <div className="AdminHome">
           <div className="AdminHome-summary">
             <Card>
               <BlockStack gap="300">
-                <p className="AdminHome-title">現在のプラン</p>
+                <p className="AdminHome-title">{t("home.plan.heading")}</p>
                 <InlineStack align="space-between" blockAlign="center" gap="200">
-                  <Text variant="headingLg" as="p">{label}</Text>
+                  <Text variant="headingLg" as="p">{t(planLabelKey)}</Text>
                   <Badge tone={isPro ? "success" : "info"}>
-                    {distribution === "inhouse" ? "自社用" : "公開用"}
+                    {distribution === "inhouse" ? t("home.plan.badgeInhouse") : t("home.plan.badgePublic")}
                   </Badge>
                 </InlineStack>
                 <p className="AdminHome-copy">
-                  精算・特殊返金・領収書などは POS アプリのタイルから利用できます。
+                  {t("home.plan.posHint")}
                 </p>
                 {!isInhouse && !isPro && (
                   <Banner tone="info">
                     <BlockStack gap="200">
                       <Text as="p">
-                        プロプランにアップグレードすると売上サマリー・予算管理・入店数報告が利用できます。
+                        {t("home.plan.upgradeHint")}
                       </Text>
                       <Button onClick={to("/app/plan")} variant="primary">
-                        プロプランにアップグレード
+                        {t("home.plan.upgrade")}
                       </Button>
                     </BlockStack>
                   </Banner>
                 )}
                 {(isInhouse || isPro) && (
-                  <p className="AdminHome-copy">全機能が利用可能です。</p>
+                  <p className="AdminHome-copy">{t("home.plan.allFeatures")}</p>
                 )}
               </BlockStack>
             </Card>
@@ -94,38 +96,38 @@ export default function AppIndex() {
 
           <div className="AdminHome-main">
             <HomeCard
-              title="精算・点検"
-              description="日付、ロケーション、金額を履歴で比較します。"
+              title={t("home.settlement.title")}
+              description={t("home.settlement.description")}
             >
-              <Button onClick={to("/app/settlement-history")} variant="primary">精算履歴を開く</Button>
-              <Button onClick={to("/app/special-refund-history")}>調整履歴</Button>
+              <Button onClick={to("/app/settlement-history")} variant="primary">{t("home.settlement.history")}</Button>
+              <Button onClick={to("/app/special-refund-history")}>{t("home.settlement.adjustments")}</Button>
             </HomeCard>
 
-            <HomeCard title="レシート" description="販売・ギフト・領収書・精算／点検の基本設定とデザインを編集します。">
-              <Button onClick={to("/app/receipt-layouts")} variant="primary">レシートのデザインを開く</Button>
-              <Button onClick={to("/app/print-settings")}>プリンター・印字設定</Button>
-              <Button onClick={to("/app/receipt-history")}>領収書履歴</Button>
+            <HomeCard title={t("home.receipts.title")} description={t("home.receipts.description")}>
+              <Button onClick={to("/app/receipt-layouts")} variant="primary">{t("home.receipts.design")}</Button>
+              <Button onClick={to("/app/print-settings")}>{t("home.receipts.printer")}</Button>
+              <Button onClick={to("/app/receipt-history")}>{t("home.receipts.history")}</Button>
             </HomeCard>
-            <HomeCard title="売上サマリー" description="日次・月次の売上実績を確認します。">
-              <Button onClick={to("/app/sales-summary")} variant="primary">売上サマリーを開く</Button>
-              <Button onClick={to("/app/sales-summary-settings")}>サマリー設定</Button>
-              <Button onClick={to("/app/sales-channels")}>チャネル管理</Button>
+            <HomeCard title={t("home.salesSummary.title")} description={t("home.salesSummary.description")}>
+              <Button onClick={to("/app/sales-summary")} variant="primary">{t("home.salesSummary.open")}</Button>
+              <Button onClick={to("/app/sales-summary-settings")}>{t("home.salesSummary.settings")}</Button>
+              <Button onClick={to("/app/sales-channels")}>{t("home.salesSummary.channels")}</Button>
             </HomeCard>
 
-            <HomeCard title="予算" description="店舗・販売チャネルの予算を登録・編集します。">
-              <Button onClick={to("/app/budget-management")} variant="primary">店舗予算</Button>
-              <Button onClick={to("/app/channel-budget-management")}>チャネル予算</Button>
-              <Button onClick={to("/app/budget-settings")}>予算設定</Button>
+            <HomeCard title={t("home.budget.title")} description={t("home.budget.description")}>
+              <Button onClick={to("/app/budget-management")} variant="primary">{t("home.budget.store")}</Button>
+              <Button onClick={to("/app/channel-budget-management")}>{t("home.budget.channel")}</Button>
+              <Button onClick={to("/app/budget-settings")}>{t("home.budget.settings")}</Button>
             </HomeCard>
 
             <HomeCard
-              title="店舗一覧"
-              description="店舗ごとの機能・表示名・並び順を設定します。"
+              title={t("home.stores.title")}
+              description={t("home.stores.description")}
             >
-              <Button onClick={to("/app/settings")} variant="primary">設定を開く</Button>
+              <Button onClick={to("/app/settings")} variant="primary">{t("home.stores.open")}</Button>
               {!isInhouse && (
                 <Button onClick={to("/app/plan")} variant={isPro ? "plain" : "primary"}>
-                  {isPro ? "プラン詳細" : "プロプランへ"}
+                  {isPro ? t("home.stores.planDetail") : t("home.stores.toPro")}
                 </Button>
               )}
             </HomeCard>
@@ -133,27 +135,27 @@ export default function AppIndex() {
             {/* システム診断は開発ストアだけ（main 88f0d80・T さんの決定 2026-11-22） */}
             {isDevStore && (
               <HomeCard
-                title="システム診断"
-                description="接続中のショップ情報、直近のアクティビティ、必須環境変数の設定状態を確認します。"
+                title={t("home.diagnostics.title")}
+                description={t("home.diagnostics.description")}
               >
-                <Button onClick={to("/app/diagnostics")} variant="primary">診断ページを開く</Button>
+                <Button onClick={to("/app/diagnostics")} variant="primary">{t("home.diagnostics.open")}</Button>
               </HomeCard>
             )}
 
             <HomeCard
-              title="プライバシー"
+              title={t("home.privacy.title")}
               description={
                 privacyPolicyUrl
-                  ? "プライバシーポリシーを確認できます。"
-                  : "プライバシーポリシー URL が未設定です。一般設定で設定してください。"
+                  ? t("home.privacy.descriptionSet")
+                  : t("home.privacy.descriptionUnset")
               }
             >
               {privacyPolicyUrl ? (
                 <Button url={privacyPolicyUrl} external variant="primary">
-                  プライバシーポリシーを開く
+                  {t("home.privacy.open")}
                 </Button>
               ) : (
-                <Button onClick={to("/app/general-settings")} variant="primary">一般設定を開く</Button>
+                <Button onClick={to("/app/general-settings")} variant="primary">{t("home.privacy.openGeneral")}</Button>
               )}
             </HomeCard>
           </div>

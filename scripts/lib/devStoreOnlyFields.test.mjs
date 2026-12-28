@@ -31,7 +31,8 @@ test("「プラン（表示用）」「有効にする機能の一覧」も isDe
  * 枠は AdminBlock（店舗の画面）・Layout.AnnotatedSection・HomeCard（ホーム。印字の一本化 #22 の作り）のどれでもよい */
 const BOX_CLOSERS = ["</AdminBlock>", "</Layout.AnnotatedSection>", "</HomeCard>"];
 function diagnosticsBoxIsGuarded(src) {
-  const title = src.indexOf('title="システム診断"');
+  // ホームは言葉を辞書に移した（言葉の切り替え ②）ので、辞書のキーでも見つける
+  const title = Math.max(src.indexOf('title="システム診断"'), src.indexOf('title={t("home.diagnostics.title")}'));
   assert.ok(title > 0, "システム診断の枠が見つからない");
   const guard = Math.max(src.lastIndexOf("{isDevStore && (", title), src.lastIndexOf("{isDevStore ? (", title));
   assert.ok(guard > 0, "システム診断の前に isDevStore の分かれ目がない");
