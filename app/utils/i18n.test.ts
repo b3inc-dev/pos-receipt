@@ -158,6 +158,7 @@ describe("辞書", () => {
           priceSummary: "${{amount}}/月",
           priceDetail: "{{note}}（${{amount}}）",
           proSummary: "全機能（売上サマリー・入店数報告・予算管理 含む）",
+        listSeparator: "・",
           current: "現在のプラン",
           using: "このプランを利用中です。",
           upgradePro: "Proプランにアップグレード",
@@ -291,7 +292,8 @@ describe("プランの名前は辞書の 1 か所だけ（#195 見直し P3）",
 });
 
 describe("辞書に移した画面に日本語の直書きが残らない（#195 見直し P3）", () => {
-  const JP = /[ぁ-んァ-ヶ一-龥]/;
+  // かな・カナ・漢字に加え、・ー々（）「」も日本語の直書きとして見つける（#197 見直し P3）
+  const JP = /[ぁ-んァ-ヶー一-龥・々（）「」]/;
   const stripComments = (src: string) =>
     src.replace(/\{\/\*[\s\S]*?\*\/\}/g, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
   it("ホームとプランの画面の部品（loader・action を除く）", async () => {
@@ -325,5 +327,17 @@ describe("プランの画面の無料期間の文（言葉の切り替え ②-3�
     );
     assert.equal(t("plan.card.priceSummary", { amount: 9 }), "$9/月");
     assert.equal(t("plan.current.subscription", { name: "Pro", status: "ACTIVE", date: "2027-01-10" }), "Pro（ACTIVE）- 次回更新: 2027-01-10");
+  });
+});
+
+describe("プランの画面の英語（#197 見直し P2）", () => {
+  it("無料期間の残りが 1 日でも『1 days』にならない", () => {
+    const en = createTranslator("en");
+    const text = en("plan.trial.left", { days: 1 });
+    assert.ok(!/\b1 days\b/.test(text), text);
+  });
+  it("機能の並べ方は日本語「・」、英語「, 」", () => {
+    assert.equal(createTranslator("ja")("plan.card.listSeparator"), "・");
+    assert.equal(createTranslator("en")("plan.card.listSeparator"), ", ");
   });
 });

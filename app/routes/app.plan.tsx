@@ -33,7 +33,6 @@ import {
   EXTRA_LOCATION_USAGE_BILLING_ENABLED,
 } from "../utils/planFeatures.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
-import { createTranslator } from "../utils/i18n";
 import { trialText } from "../utils/planTrialText";
 import { useI18n } from "../components/I18nProvider";
 import { homePlanLabelKey } from "../utils/homePlanLabel";
@@ -128,10 +127,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const planCode = shop.planCode === "standard" ? "lite" : (shop.planCode ?? "lite");
   return {
     planCode,
-    planLabel: mode.devStore
-      ? createTranslator("ja")("home.plan.devStore")
-      : // プランの名前は辞書の 1 か所から（#195 見直し P3）。この画面はまだ日本語だけ
-        createTranslator("ja")(homePlanLabelKey({ fullAccess, inhouse, planCode: shop.planCode ?? planCode })),
+    // プランの名前は辞書のキーで返し、画面で t() する（#197 見直し P3）
+    planLabelKey: mode.devStore
+      ? "home.plan.devStore"
+      : homePlanLabelKey({ fullAccess, inhouse, planCode: shop.planCode ?? planCode }),
     isInhouse: inhouse,
     fullAccess,
     canChoosePlan: mode.canChoosePlan,
@@ -233,7 +232,7 @@ export async function action({ request }: ActionFunctionArgs) {
 export default function PlanPage() {
   const {
     planCode,
-    planLabel: label,
+    planLabelKey,
     isInhouse,
     fullAccess,
     canChoosePlan,
@@ -280,7 +279,7 @@ export default function PlanPage() {
             <BlockStack gap="300">
               <InlineStack align="space-between" blockAlign="center">
                 <Text variant="headingMd" as="h2">{t("plan.current.label")}</Text>
-                <Badge tone={isPro ? "success" : "info"}>{label}</Badge>
+                <Badge tone={isPro ? "success" : "info"}>{t(planLabelKey)}</Badge>
               </InlineStack>
 
               {isInhouse && (
@@ -336,7 +335,7 @@ export default function PlanPage() {
                 name={litePlan.name}
                 priceSummary={t("plan.card.priceSummary", { amount: litePlan.amount })}
                 priceDetail={t("plan.card.priceDetail", { note: litePlan.priceNote, amount: litePlan.amount })}
-                summary={liteFeatures.map((f) => f.label).join("・")}
+                summary={liteFeatures.map((f) => f.label).join(t("plan.card.listSeparator"))}
                 features={liteFeatures}
                 isCurrent={canChoosePlan && isLite}
                 canChoosePlan={canChoosePlan}

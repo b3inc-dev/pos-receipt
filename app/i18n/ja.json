@@ -106,6 +106,7 @@
       "priceSummary": "${{amount}}/月",
       "priceDetail": "{{note}}（${{amount}}）",
       "proSummary": "全機能（売上サマリー・入店数報告・予算管理 含む）",
+      "listSeparator": "・",
       "current": "現在のプラン",
       "using": "このプランを利用中です。",
       "upgradePro": "Proプランにアップグレード",
