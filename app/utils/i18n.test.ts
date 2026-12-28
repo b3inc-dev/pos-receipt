@@ -195,3 +195,23 @@ describe("ホームの「現在のプラン」（言葉の切り替え ②）", 
     }
   });
 });
+
+describe("planLabel もホームと同じ辞書の名前を使う（#195 見直し P3）", () => {
+  it("移す前と同じ日本語", async () => {
+    const { planLabel } = await import("./planFeatures.server");
+    const saved = process.env.APP_DISTRIBUTION;
+    try {
+      delete process.env.APP_DISTRIBUTION;
+      assert.equal(planLabel("pro"), "Proプラン");
+      assert.equal(planLabel("unlimited"), "アンリミテッド");
+      assert.equal(planLabel("lite"), "Liteプラン");
+      assert.equal(planLabel("standard"), "Liteプラン");
+      assert.equal(planLabel(null), "Liteプラン");
+      process.env.APP_DISTRIBUTION = "inhouse";
+      assert.equal(planLabel("pro"), "自社用（無制限）");
+    } finally {
+      if (saved === undefined) delete process.env.APP_DISTRIBUTION;
+      else process.env.APP_DISTRIBUTION = saved;
+    }
+  });
+});

@@ -27,21 +27,21 @@
       "lite": "Lite plan",
       "badgeInhouse": "In-house",
       "badgePublic": "Public",
-      "posHint": "Use the POS app tiles for settlement, special refunds, receipts and more.",
-      "upgradeHint": "Upgrade to the Pro plan to use sales summary, budget management and footfall reports.",
+      "posHint": "Use the POS app tiles for settlement, special refunds, receipts, and more.",
+      "upgradeHint": "Upgrade to the Pro plan to use sales summaries, budgets, and visitor count reports.",
       "upgrade": "Upgrade to Pro",
       "allFeatures": "All features are available."
     },
     "settlement": {
-      "title": "Settlement and checks",
+      "title": "Settlements and register checks",
       "description": "Compare dates, locations and amounts in the history.",
-      "history": "Open settlement history",
+      "history": "View settlement history",
       "adjustments": "Adjustment history"
     },
     "receipts": {
       "title": "Receipts",
       "description": "Edit the settings and design of sales, gift, formal and settlement/check receipts.",
-      "design": "Open receipt design",
+      "design": "Edit receipt designs",
       "printer": "Printer and print settings",
       "history": "Formal receipt history"
     },
@@ -50,12 +50,12 @@
       "description": "Check daily and monthly sales results.",
       "open": "Open sales summary",
       "settings": "Summary settings",
-      "channels": "Channels"
+      "channels": "Sales channels"
     },
     "budget": {
       "title": "Budget",
       "description": "Register and edit budgets for stores and sales channels.",
-      "store": "Store budgets",
+      "store": "Location budgets",
       "channel": "Channel budgets",
       "settings": "Budget settings"
     },
@@ -64,7 +64,7 @@
       "description": "Set features, display names and order for each location.",
       "open": "Open settings",
       "planDetail": "Plan details",
-      "toPro": "Go to Pro"
+      "toPro": "View Pro plan"
     },
     "diagnostics": {
       "title": "System diagnostics",
@@ -74,9 +74,9 @@
     "privacy": {
       "title": "Privacy",
       "descriptionSet": "View the privacy policy.",
-      "descriptionUnset": "The privacy policy URL is not set. Set it in general settings.",
-      "open": "Open privacy policy",
-      "openGeneral": "Open general settings"
+      "descriptionUnset": "No privacy policy URL is set. Add one in General settings.",
+      "open": "View privacy policy",
+      "openGeneral": "Go to General settings"
     }
   }
 }
