@@ -25,7 +25,6 @@ import { SystemPageNav } from "../components/SystemPageNav";
 import { resolveShop } from "../utils/shopResolver.server";
 import {
   isInhouseMode,
-  planLabel,
   getFullAccess,
   PLAN_FEATURES,
   BILLING_PLANS,
@@ -34,6 +33,8 @@ import {
   EXTRA_LOCATION_USAGE_BILLING_ENABLED,
 } from "../utils/planFeatures.server";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
+import { createTranslator } from "../utils/i18n";
+import { homePlanLabelKey } from "../utils/homePlanLabel";
 import { isDevelopmentStore } from "../utils/devStore.server";
 import { billingTestCharge, planPageMode, remainingTrialDays } from "../utils/planChoice";
 
@@ -126,10 +127,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   return {
     planCode,
     planLabel: mode.devStore
-      ? "開発ストア（全機能・テスト課金）"
-      : fullAccess
-        ? (inhouse ? "自社用（無制限）" : "全機能利用可能")
-        : planLabel(shop.planCode ?? planCode),
+      ? createTranslator("ja")("home.plan.devStore")
+      : // プランの名前は辞書の 1 か所から（#195 見直し P3）。この画面はまだ日本語だけ
+        createTranslator("ja")(homePlanLabelKey({ fullAccess, inhouse, planCode: shop.planCode ?? planCode })),
     isInhouse: inhouse,
     fullAccess,
     canChoosePlan: mode.canChoosePlan,
