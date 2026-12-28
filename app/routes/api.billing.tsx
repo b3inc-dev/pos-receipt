@@ -8,6 +8,8 @@ import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { resolveShop } from "../utils/shopResolver.server";
 import { getFullAccess, isInhouseMode, planLabel } from "../utils/planFeatures.server";
+import { createTranslator } from "../utils/i18n";
+import { homePlanLabelKey } from "../utils/homePlanLabel";
 
 const APP_SUBSCRIPTION_QUERY = `#graphql
   query CurrentSubscription {
@@ -28,7 +30,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     if (fullAccess) {
       return Response.json({
         planCode: "unlimited",
-        planLabel: isInhouseMode() ? "自社用（無制限）" : "全機能利用可能",
+        // プランの名前は辞書の 1 か所から（#195 見直し P3）。出る日本語は前と同じ
+        planLabel: createTranslator("ja")(homePlanLabelKey({ fullAccess: true, inhouse: isInhouseMode(), planCode: shop.planCode })),
         isInhouse: true,
         activeSubscriptions: [],
       });

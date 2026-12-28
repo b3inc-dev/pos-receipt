@@ -34,13 +34,13 @@
     },
     "settlement": {
       "title": "Settlements and register checks",
-      "description": "Compare dates, locations and amounts in the history.",
+      "description": "Compare dates, locations, and amounts in the history.",
       "history": "View settlement history",
       "adjustments": "Adjustment history"
     },
     "receipts": {
       "title": "Receipts",
-      "description": "Edit the settings and design of sales, gift, formal and settlement/check receipts.",
+      "description": "Edit the settings and design of sales, gift, formal, and settlement and register check receipts.",
       "design": "Edit receipt designs",
       "printer": "Printer and print settings",
       "history": "Formal receipt history"
@@ -54,21 +54,21 @@
     },
     "budget": {
       "title": "Budget",
-      "description": "Register and edit budgets for stores and sales channels.",
+      "description": "Register and edit budgets for locations and sales channels.",
       "store": "Location budgets",
       "channel": "Channel budgets",
       "settings": "Budget settings"
     },
     "stores": {
       "title": "Locations",
-      "description": "Set features, display names and order for each location.",
+      "description": "Set features, display names, and order for each location.",
       "open": "Open settings",
       "planDetail": "Plan details",
       "toPro": "View Pro plan"
     },
     "diagnostics": {
       "title": "System diagnostics",
-      "description": "Check the connected shop, recent activity and whether required environment variables are set.",
+      "description": "Check the connected shop, recent activity, and whether required environment variables are set.",
       "open": "Open diagnostics"
     },
     "privacy": {

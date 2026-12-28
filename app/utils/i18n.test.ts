@@ -215,3 +215,17 @@ describe("planLabel もホームと同じ辞書の名前を使う（#195 見直�
     }
   });
 });
+
+describe("プランの名前は辞書の 1 か所だけ（#195 見直し P3）", () => {
+  // planFeatures.server.ts の BILLING_PLANS の name は Shopify の契約の名前なので対象にしない
+  it("画面・API にプランの名前を直書きしない", async () => {
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const files = readdirSync("app/routes").filter((f) => /\.tsx?$/.test(f)).map((f) => `app/routes/${f}`);
+    for (const f of files) {
+      const src = readFileSync(f, "utf8");
+      for (const name of ["自社用（無制限）", "全機能利用可能", "Proプラン", "アンリミテッド", "Liteプラン"]) {
+        assert.ok(!src.includes(`"${name}"`), `${f} に「${name}」の直書き`);
+      }
+    }
+  });
+});

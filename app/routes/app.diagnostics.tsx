@@ -27,7 +27,9 @@ import {
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { resolveShop } from "../utils/shopResolver.server";
-import { getFullAccess, isInhouseMode, planLabel } from "../utils/planFeatures.server";
+import { getFullAccess, isInhouseMode } from "../utils/planFeatures.server";
+import { createTranslator } from "../utils/i18n";
+import { homePlanLabelKey } from "../utils/homePlanLabel";
 import { SystemPageNav } from "../components/SystemPageNav";
 import { PolarisPageWrapper } from "../components/PolarisPageWrapper";
 
@@ -102,9 +104,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
       id: shop.id,
       domain: session.shop,
       planCode: shop.planCode === "standard" ? "lite" : (shop.planCode ?? "lite"),
-      planLabel: fullAccess
-        ? (isInhouseMode() ? "自社用（無制限）" : "全機能利用可能")
-        : planLabel(shop.planCode),
+      // プランの名前は辞書の 1 か所から（#195 見直し P3）。この画面はまだ日本語だけ
+      planLabel: createTranslator("ja")(
+        homePlanLabelKey({ fullAccess, inhouse: isInhouseMode(), planCode: shop.planCode }),
+      ),
     },
     isInhouse: fullAccess,
     dbCounts: {
