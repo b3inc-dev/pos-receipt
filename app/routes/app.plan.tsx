@@ -127,7 +127,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   return {
     planCode,
     planLabel: mode.devStore
-      ? "開発ストア（全機能・テスト課金）"
+      ? createTranslator("ja")("home.plan.devStore")
       : // プランの名前は辞書の 1 か所から（#195 見直し P3）。この画面はまだ日本語だけ
         createTranslator("ja")(homePlanLabelKey({ fullAccess, inhouse, planCode: shop.planCode ?? planCode })),
     isInhouse: inhouse,

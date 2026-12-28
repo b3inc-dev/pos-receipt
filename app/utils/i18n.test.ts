@@ -77,6 +77,7 @@ describe("辞書", () => {
           pro: "Proプラン",
           unlimited: "アンリミテッド",
           lite: "Liteプラン",
+          devStore: "開発ストア（全機能・テスト課金）",
           badgeInhouse: "自社用",
           badgePublic: "公開用",
           posHint: "精算・特殊返金・領収書などは POS アプリのタイルから利用できます。",
@@ -217,15 +218,29 @@ describe("planLabel もホームと同じ辞書の名前を使う（#195 見直�
 });
 
 describe("プランの名前は辞書の 1 か所だけ（#195 見直し P3）", () => {
-  // planFeatures.server.ts の BILLING_PLANS の name は Shopify の契約の名前なので対象にしない
+  // planFeatures.server.ts の BILLING_PLANS の name は Shopify の契約の名前なので対象にしない。
+  // "…"・'…'・`…`・JSX の文のどれでも見つける（#196 見直し P3）。前後に言葉が続く別の文
+  //（「Proプランにアップグレード」などのボタン）はプランの名前ではないので、その画面を移すときに辞書へ移す
+  const NAMES = ["自社用（無制限）", "全機能利用可能", "Proプラン", "アンリミテッド", "Liteプラン", "開発ストア（全機能・テスト課金）"];
+  const WORD = "[ぁ-んァ-ヶー一-龥A-Za-z0-9]";
+  const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
   it("画面・API にプランの名前を直書きしない", async () => {
     const { readFileSync, readdirSync } = await import("node:fs");
     const files = readdirSync("app/routes").filter((f) => /\.tsx?$/.test(f)).map((f) => `app/routes/${f}`);
     for (const f of files) {
-      const src = readFileSync(f, "utf8");
-      for (const name of ["自社用（無制限）", "全機能利用可能", "Proプラン", "アンリミテッド", "Liteプラン"]) {
-        assert.ok(!src.includes(`"${name}"`), `${f} に「${name}」の直書き`);
+      const src = stripComments(readFileSync(f, "utf8"));
+      for (const name of NAMES) {
+        const re = new RegExp(`(?<!${WORD})${name.replace(/[()（）]/g, "\\$&")}(?!${WORD})`);
+        assert.ok(!re.test(src), `${f} に「${name}」の直書き`);
       }
     }
+  });
+  it("見張りは JSX の文や '…'・`…` でも見つける", () => {
+    const name = "Liteプラン";
+    const re = new RegExp(`(?<!${WORD})${name}(?!${WORD})`);
+    for (const src of ["<Badge>Liteプラン</Badge>", "x = 'Liteプラン'", "x = `Liteプラン`", 'x = "Liteプラン"']) {
+      assert.ok(re.test(src), src);
+    }
+    assert.ok(!re.test("<Button>Liteプランにする</Button>"));
   });
 });

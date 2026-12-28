@@ -11,7 +11,7 @@
   "nav": {
     "home": "Home",
     "receipts": "Receipts",
-    "settlement": "Settlement",
+    "settlement": "Settlements",
     "stores": "Locations",
     "salesSummary": "Sales summary",
     "budget": "Budget",
@@ -25,6 +25,7 @@
       "pro": "Pro plan",
       "unlimited": "Unlimited",
       "lite": "Lite plan",
+      "devStore": "Development store (all features, test charges)",
       "badgeInhouse": "In-house",
       "badgePublic": "Public",
       "posHint": "Use the POS app tiles for settlement, special refunds, receipts, and more.",
@@ -40,7 +41,7 @@
     },
     "receipts": {
       "title": "Receipts",
-      "description": "Edit the settings and design of sales, gift, formal, and settlement and register check receipts.",
+      "description": "Edit settings and designs for sales, gift, formal, and settlement receipts.",
       "design": "Edit receipt designs",
       "printer": "Printer and print settings",
       "history": "Formal receipt history"
@@ -68,7 +69,7 @@
     },
     "diagnostics": {
       "title": "System diagnostics",
-      "description": "Check the connected shop, recent activity, and whether required environment variables are set.",
+      "description": "Check the connected store, recent activity, and whether required environment variables are set.",
       "open": "Open diagnostics"
     },
     "privacy": {
