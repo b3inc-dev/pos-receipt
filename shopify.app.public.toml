@@ -26,6 +26,11 @@ uri = "/webhooks/compliance"
 topics = ["orders/updated"]
 uri = "/webhooks/orders/updated"
 
+# 契約の変更（解約・期限切れなど）で planCode を合わせる（公開用だけ。自社用は課金しない）
+[[webhooks.subscriptions]]
+topics = ["app_subscriptions/update"]
+uri = "/webhooks/app_subscriptions/update"
+
 [access_scopes]
 scopes = "read_orders,read_locations,read_gift_cards,read_products,write_draft_orders,write_orders"
 

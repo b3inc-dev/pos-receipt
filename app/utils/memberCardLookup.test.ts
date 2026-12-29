@@ -234,7 +234,7 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
     assert.equal(scans(), 3);
   });
 
-  it("表づくりは枠が半分を切ったら、戻るまで待つ（最大 10 秒）", async () => {
+  it("表づくりは枠が 8 割を切ったら、戻るまで待つ（精算・売上の分を残す）", async () => {
     const waits: number[] = [];
     const sleep = async (ms: number) => { waits.push(ms); };
     const pages = [[customer(1, "Uaaa")], [customer(2, "Ubbb")]];
@@ -242,8 +242,29 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
       throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 400, restoreRate: 100 },
     });
     await getMemberIdByLineId(admin, "Ubbb", { ...base, sleep, pagePauseMs: 300 });
-    // 床 1000 まで 600 足りない → 100/秒で 6 秒待つ
-    assert.deepEqual(waits, [6000]);
+    // 床 1600（8 割）まで 1200 足りない → 100/秒で 12 秒待つ
+    assert.deepEqual(waits, [12000]);
+  });
+
+  it("精算・売上の読み込みが動いている間は、次のページを読まずに待つ", async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => { waits.push(ms); };
+    let busy = 3;
+    const { admin } = fakeAdmin([[customer(1, "Uaaa")], [customer(2, "Ubbb")]]);
+    const r = await getMemberIdByLineId(admin, "Ubbb", {
+      ...base, sleep, pagePauseMs: 300, moneyWorkActive: () => busy-- > 0,
+    });
+    assert.equal(r.ok, true);
+    assert.deepEqual(waits, [300, 1000, 1000, 1000]);
+  });
+
+  it("精算・売上の読み込みが長くても、1 ページで 2 分待ったら次を読む", async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => { waits.push(ms); };
+    const { admin } = fakeAdmin([[customer(1, "Uaaa")], [customer(2, "Ubbb")]]);
+    const r = await getMemberIdByLineId(admin, "Ubbb", { ...base, sleep, pagePauseMs: 0, moneyWorkActive: () => true });
+    assert.equal(r.ok, true);
+    assert.equal(waits.filter((w) => w === 1000).length, 120);
   });
 
   it("枠に余裕があればページの間は最小の間だけ", async () => {
