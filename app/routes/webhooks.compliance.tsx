@@ -115,13 +115,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const shopDomain = body.shop_domain ?? shop;
       const orderIds = expandOrderIdVariants(body.orders_to_redact);
 
-      // 会員証の表（LINE ID のハッシュ → 顧客）からその顧客を外す（メモリと DB。T さんの決定 2026-12-29）
-      if (body.customer?.id != null) {
-        forgetMemberCardCustomer(shopDomain, body.customer.id);
-        const removed = await redactMemberCardCustomer(shopDomain, body.customer.id);
-        console.info("[webhooks.compliance] customers/redact member-card index entries removed:", removed);
-      }
-
       if (orderIds.length > 0) {
         const dbShop = await prisma.shop.findFirst({ where: { shopDomain } });
         if (dbShop) {
@@ -145,6 +138,20 @@ export const action = async ({ request }: ActionFunctionArgs) => {
               data: { note: "[redacted]" },
             }),
           ]);
+        }
+      }
+
+      // 会員証の表（LINE ID のハッシュ → 顧客）からその顧客を外す（メモリと DB。T さんの決定 2026-12-29）。
+      // 注文の宛名などを消したあとに行い、失敗しても上の消しを止めない（#199 見直し P3）。
+      // 失敗したら 500 を返して Shopify に送り直してもらう（上の消しは何度やっても同じ結果）
+      if (body.customer?.id != null) {
+        forgetMemberCardCustomer(shopDomain, body.customer.id);
+        try {
+          const removed = await redactMemberCardCustomer(shopDomain, body.customer.id);
+          console.info("[webhooks.compliance] customers/redact member-card index entries removed:", removed);
+        } catch (err) {
+          console.error("[webhooks.compliance] customers/redact member-card index failed:", err instanceof Error ? err.message : err);
+          return new Response(null, { status: 500 });
         }
       }
       return new Response(null, { status: 200 });

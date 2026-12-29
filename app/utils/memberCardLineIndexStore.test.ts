@@ -16,6 +16,7 @@ type Row = {
 };
 const rows: Row[] = [];
 const locks: string[] = [];
+const txOptions: unknown[] = [];
 type Where = { id?: string; shopId_fieldKey?: { shopId: string; fieldKey: string } };
 const find = (where: Where) =>
   rows.find((r) =>
@@ -51,7 +52,10 @@ mock.module("../db.server", {
   defaultExport: {
     shop: { findFirst: async ({ where }: { where: { shopDomain: string } }) => (where.shopDomain === "a.myshopify.com" ? { id: "shopA" } : null) },
     memberCardLineIndex: table,
-    $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
+    $transaction: async (fn: (t: typeof tx) => Promise<unknown>, opts?: unknown) => {
+      txOptions.push(opts);
+      return fn(tx);
+    },
   },
 });
 
@@ -133,6 +137,7 @@ describe("redact の前に始まった表づくりが残しに来ても書き戻
     assert.equal(rows[0].entryCount, 1);
     assert.deepEqual(Object.keys(JSON.parse(rows[0].redactedJson!)), ["2"], "記録は残したまま");
     assert.ok(locks.length >= 2 && locks.every((q) => q.includes("FOR UPDATE")), "読む・比べる・書くは行に鍵をかけて 1 回の操作で");
+    assert.ok(txOptions.length >= 2 && txOptions.every((o) => o === store.MEMBER_CARD_TX_OPTIONS), "大きい表でも切れないよう時間を決める");
   });
 
   it("DB の行のほうが新しければ上書きしない", async () => {

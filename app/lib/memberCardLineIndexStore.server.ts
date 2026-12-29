@@ -88,6 +88,12 @@ function isUniqueViolation(err: unknown): boolean {
   return (err as { code?: string } | null)?.code === "P2002";
 }
 
+/**
+ * 表は最大 9 万件ほど（JSON で約 9MB・推測）になるので、Prisma の決まり（待ち 2 秒・中 5 秒）では足りないことがある。
+ * 時間を決めておく（#199 見直し P3）
+ */
+export const MEMBER_CARD_TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
+
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
 /**
@@ -107,7 +113,7 @@ async function withLockedRow(
         select: { builtAt: true, refreshedAt: true, redactedJson: true },
       });
       await fn(tx, row);
-    });
+    }, MEMBER_CARD_TX_OPTIONS);
   try {
     await attempt();
   } catch (err) {

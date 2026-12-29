@@ -594,8 +594,16 @@ export async function getMemberIdByLineId(
             continue;
           }
         }
+        const before = lineIndexCache.get(lineIndexKey(options.shop, field));
         const outcome = await fieldIndexFor(field, fieldIndex, undefined, true);
-        options.rebuildOnly(fieldLabel(field), typeof outcome === "object" ? `built ${outcome.map.size} ids` : outcome);
+        options.rebuildOnly(
+          fieldLabel(field),
+          typeof outcome !== "object"
+            ? outcome
+            : outcome === before
+              ? `kept previous ${outcome.map.size} ids (full scan returned 0)`
+              : `built ${outcome.map.size} ids`
+        );
         if (outcome === "failed" || outcome === "throttled") break;
       }
       return { ok: false, error: "CUSTOMER_NOT_FOUND" };
