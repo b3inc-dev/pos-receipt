@@ -98,4 +98,11 @@ describe("developmentStoreState（はい・いいえ・分からない）", () =
     assert.equal(await developmentStoreState(adminReturning({ errors, data: { shop: { plan: { partnerDevelopment: true } } } })), "unknown");
     assert.equal(await developmentStoreState(adminReturning({ errors: [], data: { shop: { plan: { partnerDevelopment: false } } } })), "no");
   });
+
+  it("errors があれば、data が true でも isDevelopmentStore は false（開発ストアだけの画面を開かない・#194 見直し P3）", async () => {
+    const errors = [{ message: "Access denied for plan field" }];
+    assert.equal(await isDevelopmentStore(adminReturning({ errors, data: { shop: { plan: { partnerDevelopment: true } } } })), false);
+    assert.equal(await isDevelopmentStore(adminReturning({ errors: {}, data: { shop: { plan: { partnerDevelopment: true } } } })), false);
+    assert.equal(await isDevelopmentStore(adminReturning({ errors: [], data: { shop: { plan: { partnerDevelopment: true } } } })), true);
+  });
 });
