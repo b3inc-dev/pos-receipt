@@ -20,6 +20,8 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { redactReceiptIssuesForOrders } from "../services/receiptRedact.server";
+import { forgetMemberCardCustomer, forgetMemberCardShop } from "../lib/customer.server";
+import { redactMemberCardCustomer } from "../lib/memberCardLineIndexStore.server";
 import { getShopTimezoneFromSettings } from "../utils/shopTimezone.server";
 import {
   buildCustomerDataInventory,
@@ -107,10 +109,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       // 指定注文 ID の領収書の宛名（列と発行時の紙面の両方）、特殊返金のメモ・わけ、返金の予約のメモを匿名化（data_request と対称）
       const body = payload as {
         shop_domain?: string;
+        customer?: { id?: number | string };
         orders_to_redact?: number[];
       };
       const shopDomain = body.shop_domain ?? shop;
       const orderIds = expandOrderIdVariants(body.orders_to_redact);
+
+      // 会員証の表（LINE ID のハッシュ → 顧客）からその顧客を外す（メモリと DB。T さんの決定 2026-12-29）
+      if (body.customer?.id != null) {
+        forgetMemberCardCustomer(shopDomain, body.customer.id);
+        const removed = await redactMemberCardCustomer(shopDomain, body.customer.id);
+        console.info("[webhooks.compliance] customers/redact member-card index entries removed:", removed);
+      }
 
       if (orderIds.length > 0) {
         const dbShop = await prisma.shop.findFirst({ where: { shopDomain } });
@@ -148,6 +158,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
       // セッション削除
       await prisma.session.deleteMany({ where: { shop: shopDomain } });
+      // 会員証の表（メモリ）も消す。DB の表は下の Shop の削除で一緒に消える
+      forgetMemberCardShop(shopDomain);
 
       // Shop レコード削除（CASCADE で関連テーブルも全削除）
       const dbShop = await prisma.shop.findFirst({ where: { shopDomain } });

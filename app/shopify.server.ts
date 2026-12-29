@@ -46,5 +46,9 @@ if (typeof queueMicrotask !== "undefined") {
     import("./services/ciaraVisitSync.server")
       .then((m) => m.ensureCiaraVisitSyncScheduler())
       .catch(() => {});
+    // 会員証の表を夜中 4:00 に作り直す（表を DB に残している店だけ。T さんの決定 2026-12-29）
+    import("./services/memberCardIndexRebuild.server")
+      .then((m) => m.ensureMemberCardIndexRebuildScheduler())
+      .catch(() => {});
   });
 }

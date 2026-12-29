@@ -67,6 +67,7 @@ model Shop {
   salesChannelCacheDaily  SalesChannelCacheDaily[]
   salesChannelBudgets     SalesChannelBudget[]
   salesChannelCachePeriod SalesChannelCachePeriod[]
+  memberCardLineIndexes   MemberCardLineIndex[]
 }
 
 // ========== 20.2 ロケーション（印字方式・サマリー設定）要件 §4 ==========
@@ -569,4 +570,26 @@ model SettlementDateShift {
   // "SettlementDateShift_active_order_fromDate_key" を migration 20261214090000 で作る（Prisma では書けない）
   @@index([shopId, fromDate])
   @@index([shopId, toDate])
+}
+
+/// 会員証で LINE ユーザー ID から顧客を探す表（T さんの決定 2026-12-29：案 B）。
+/// サーバーのメモリの表は出し直すと消えるので DB にも残し、夜中 4:00 に全件を作り直す。
+/// LINE ユーザー ID はそのまま残さず SHA-256 のハッシュ（小文字にしてから）にする。残るのは「ハッシュ → 顧客 GID」だけ。
+/// customers/redact でその顧客を外し、アンインストール・shop/redact で店の分を消す。
+model MemberCardLineIndex {
+  id          String   @id @default(cuid())
+  shopId      String
+  shop        Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  /// 読んだ項目（例: socialplus.line）
+  fieldKey    String
+  /// 全件を見終えた時刻
+  builtAt     DateTime
+  /// 最後に読み足した（または全件を見た）時刻
+  refreshedAt DateTime
+  /// {"<LINE ID の SHA-256>": "gid://shopify/Customer/…"} の JSON
+  entriesJson String
+  entryCount  Int
+  updatedAt   DateTime @updatedAt
+
+  @@unique([shopId, fieldKey])
 }

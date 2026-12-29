@@ -4,7 +4,15 @@
  */
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { getMemberIdByLineId, resetMemberCardLineIndex } from "../lib/customer.server";
+import {
+  forgetMemberCardCustomer,
+  getMemberIdByLineId,
+  memberCardLineKey,
+  rebuildMemberCardLineIndex,
+  resetMemberCardLineIndex,
+  type LineIndex,
+  type LineIndexStore,
+} from "../lib/customer.server";
 import type { LineIdField } from "./memberCardLineFields";
 
 const LEGACY: LineIdField[] = [{ namespace: "socialplus", key: "line" }];
@@ -321,5 +329,115 @@ describe("getMemberIdByLineId（表を使い回す全件検索）", () => {
     const { admin } = fakeAdmin([[customer(1, "Uaaa", null)]]);
     const r = await getMemberIdByLineId(admin, "Uaaa", base);
     assert.deepEqual(r, { ok: false, error: "MEMBER_ID_NOT_SET" });
+  });
+});
+
+/** 偽の DB の入れ物。残した表と、読み・書きの回数を数える。 */
+function fakeStore(initial?: LineIndex) {
+  const saved: LineIndex[] = [];
+  let loads = 0;
+  const store: LineIndexStore = {
+    load: async () => {
+      loads += 1;
+      return initial ? { ...initial, map: new Map(initial.map) } : null;
+    },
+    save: async (_shop, _field, index) => {
+      saved.push({ ...index, map: new Map(index.map) });
+    },
+  };
+  return { store, saved, loads: () => loads };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+describe("会員証の表を DB に残す（T さんの決定 2026-12-29・案 B）", () => {
+  it("表のキーは LINE ID のハッシュ（大文字小文字・前後の空白は区別しない）", () => {
+    const k = memberCardLineKey("Uaaa");
+    assert.match(k, /^[0-9a-f]{64}$/);
+    assert.equal(memberCardLineKey(" UAAA "), k);
+    assert.ok(!k.includes("aaa"));
+  });
+
+  it("全件を見た表を DB に残す（LINE ID はそのまま入れない）", async () => {
+    const { admin } = fakeAdmin([[customer(1, "Uaaa"), customer(2, "Ubbb")]]);
+    const { store, saved } = fakeStore();
+    const r = await getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
+    assert.equal(r.ok && r.memberId, "M1");
+    await flush();
+    assert.equal(saved.length, 1);
+    assert.deepEqual([...saved[0].map.entries()].sort(), [
+      [memberCardLineKey("Uaaa"), "gid://shopify/Customer/1"],
+      [memberCardLineKey("Ubbb"), "gid://shopify/Customer/2"],
+    ].sort());
+    assert.ok(!JSON.stringify([...saved[0].map]).includes("Uaaa"));
+  });
+
+  it("出し直したあとは DB の表を読み、全件を見ずに変わった人だけ読み足す", async () => {
+    const clock = Date.parse("2026-12-30T00:30:00Z");
+    const builtAt = clock - 60 * 60 * 1000; // 1 時間前に作った表
+    const initial: LineIndex = {
+      builtAt,
+      refreshedAt: builtAt,
+      map: new Map([[memberCardLineKey("Uaaa"), "gid://shopify/Customer/1"]]),
+    };
+    const { admin, scans, refreshes } = fakeAdmin([[customer(1, "Uaaa")]], { updated: [customer(5, "Unew")] });
+    const { store, loads } = fakeStore(initial);
+    const opts = { ...base, now: () => clock, indexStore: store };
+    const a = await getMemberIdByLineId(admin, "Uaaa", opts);
+    const b = await getMemberIdByLineId(admin, "Unew", opts);
+    assert.equal(a.ok && a.memberId, "M1");
+    assert.equal(b.ok && b.memberId, "M5");
+    assert.equal(scans(), 0, "全件は見ない");
+    assert.equal(refreshes(), 1, "変わった人だけ 1 回読む");
+    assert.equal(loads(), 1, "DB は 1 回だけ読む");
+  });
+
+  it("読み足しのたびには DB に書かない（全件は毎回、読み足しは 30 分に 1 回まで）", async () => {
+    let clock = Date.parse("2026-12-30T00:00:00Z");
+    const now = () => clock;
+    const { admin } = fakeAdmin([[customer(1, "Uaaa")]], { updated: [customer(5, "Unew")] });
+    const { store, saved } = fakeStore();
+    const opts = { ...base, now, indexStore: store };
+    await getMemberIdByLineId(admin, "Uaaa", opts); // 全件 → 残す
+    clock += 16 * 60 * 1000;
+    await getMemberIdByLineId(admin, "Unew", opts); // 読み足し（前に残してから 16 分）→ 残さない
+    clock += 16 * 60 * 1000;
+    await getMemberIdByLineId(admin, "Unew", opts); // 読み足し（32 分）→ 残す
+    await flush();
+    assert.equal(saved.length, 2);
+  });
+
+  it("DB が読めなくても、今までどおり全件を見て答える", async () => {
+    const { admin, scans } = fakeAdmin([[customer(1, "Uaaa")]]);
+    const store: LineIndexStore = {
+      load: async () => { throw new Error("db down"); },
+      save: async () => { throw new Error("db down"); },
+    };
+    const r = await getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
+    assert.equal(r.ok && r.memberId, "M1");
+    assert.equal(scans(), 1);
+    await flush();
+  });
+
+  it("夜中の作り直しは、新しい表があっても全件を見直して DB に残す", async () => {
+    const { admin, scans } = fakeAdmin([[customer(1, "Uaaa")], [customer(2, "Ubbb")]]);
+    const { store, saved } = fakeStore();
+    await getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
+    assert.equal(scans(), 2);
+    const results = await rebuildMemberCardLineIndex(admin, { shop: SHOP, indexStore: store, fields: LEGACY });
+    assert.deepEqual(results, [{ field: "socialplus.line", outcome: "built 2 ids" }]);
+    assert.equal(scans(), 4, "もう一度全件（2 ページ）");
+    await flush();
+    assert.equal(saved.length, 2);
+  });
+
+  it("customers/redact: メモリの表からその顧客を外す", async () => {
+    const { admin } = fakeAdmin([[customer(1, "Uaaa"), customer(2, "Ubbb")]]);
+    await getMemberIdByLineId(admin, "Ubbb", base);
+    assert.equal(forgetMemberCardCustomer(SHOP, 1), 1);
+    const r = await getMemberIdByLineId(admin, "Uaaa", base);
+    assert.deepEqual(r, { ok: false, error: "CUSTOMER_NOT_FOUND" });
+    const other = await getMemberIdByLineId(admin, "Ubbb", base);
+    assert.equal(other.ok && other.memberId, "M2", "ほかの人は残る");
   });
 });

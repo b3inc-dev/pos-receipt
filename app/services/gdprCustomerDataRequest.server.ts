@@ -20,6 +20,7 @@ export const CUSTOMER_CONTACT_NOT_STORED_RATIONALE = [
   "customer.email / customer.phone をアプリ DB に保存するカラム・テーブルはない",
   "顧客マスタ同期は行わない（公開スコープに read_customers なし。自社会員証は別経路）",
   "注文検索・領収書表示で Shopify Admin API から都度取得するのみで、アプリ側に顧客連絡先を複製しない",
+  "会員証の表（MemberCardLineIndex）は LINE ユーザー ID の SHA-256 ハッシュと顧客 GID だけを持ち、連絡先は持たない（customers/redact でその顧客を外す）",
 ] as const;
 
 /** 注文 ID に紐づきうる保存データ（開示対象になりうる） */

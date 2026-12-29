@@ -93,6 +93,7 @@ write_customers, write_app_proxy, write_draft_orders, write_orders
 - その項目を見られなかったとき（定義を読めない・検索のエラー）は、**後の項目へ進まずに `API_ERROR` を返す**（タグも付けない）。後の項目で見つけた人を返すと、同じ LINE ID が 2 人に付いているとき（例: C1 は `line_crm.line_user_id`、C9 は `socialplus.line` だけ）に先の項目にいる本人（C1）ではなく別の人（C9）を返し、タグ `line:` を付けてファストパスで返し続けるため（PR #36 のレビューの P2-1）。検索のエラーは、本文の `errors` で返っても、client が投げても同じに扱う（`@shopify/shopify-api` の client は、GraphQL の `errors` があると `GraphqlQueryError` を投げ、5xx・通信の切断でも投げる）。
 - Throttled は、検索も定義の読み込みも `adminGraphqlWithRetry`（`app/lib/shopifyGraphqlThrottle.server.ts`）で待ってやり直す（2s → 4s → 8s → 16s、5 回まで）。一時の Throttled は「見られなかった」にならない。使い切ったら次の項目へ進まずに `THROTTLED` を返す。
 - 未確認: 同じ LINE ID が 2 人に付くことが実際にあるか（LINE CRM が連携するときに重複を防ぐか）。main の時代に `socialplus.line` で見つけた人にはもうタグが付いているので、2 人いる店では正常なときでもファストパスで後の人が返る。ありうるなら、ファストパスも含めて別に考える。
+- 表（LINE ID → 顧客）を DB にも残す（`MemberCardLineIndex`・T さんの決定 2026-12-29・案 B）。LINE ID はそのまま残さず SHA-256 のハッシュ（小文字にしてから）にし、残るのは「ハッシュ → 顧客 GID」だけ。メモリに表が無いとき（出し直したあと）は DB の表を読み、作ってから 6 時間以内なら変わった人だけ読み足す。毎日 4:00（日本時間）に、表を残している店だけ全件を見て作り直す（`app/services/memberCardIndexRebuild.server.ts`。pg-boss の schedule、精算・売上の読み込みが動けばページの合間で待つ）。`customers/redact` でその顧客を外し（メモリと DB）、アンインストールで店の分を消す（shop/redact は Shop の削除で一緒に消える）。DB が読めない・書けないときは今までどおりメモリだけで動く。
 - `socialplus.line` は前と同じ動き（定義を確かめずに `metafields.socialplus.line:*` で全件を見る。その検索がエラーで、ほかの項目でも見つからなければ `API_ERROR`。既定の順では最後なので main と同じ答え）。
 - 未確認: 開発ストアで `line_crm.line_user_id` の定義の絞り込みがオン／オフのときに、全件の検索が何件返すか（オフなら全顧客が返り、上の打ち切りが働くはず）。定義の絞り込みは LINE CRM が定義を作るときにオンにする（line-crm 側の PR）。
 
