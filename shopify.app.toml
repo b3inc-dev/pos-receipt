@@ -36,6 +36,7 @@ embedded_app_direct_api_access = true
 scopes = "read_orders,read_locations,read_customers,read_gift_cards,read_products,write_customers,write_app_proxy,write_draft_orders,write_orders"
 
 # 会員証 LIFF 用 App Proxy（公開URL: https://{shop}/apps/member-card）
+# マイページの領収書も同じ入口の下（https://{shop}/apps/member-card/receipt?order=<注文の番号>）。App Proxy はアプリに 1 つだけ
 [app_proxy]
 url = "/apps/member-card"
 prefix = "apps"

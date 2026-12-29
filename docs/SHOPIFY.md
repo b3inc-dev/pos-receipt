@@ -9,7 +9,8 @@
 | 埋め込み Admin アプリ | `embedded = true` |
 | POS UI Extension | `extensions/pos-smart-grid`（複数 handle） |
 | 公開／自社 | `shopify.app.public.toml` / `shopify.app.toml` |
-| App Proxy | 会員証 `/apps/member-card`（自社用 toml） |
+| App Proxy | 自社用: 会員証 `/apps/member-card` と、その下のマイページの領収書 `/apps/member-card/receipt`。販売用: マイページの領収書 `/apps/pos-receipt/receipt`（`docs/CUSTOMER_ACCOUNT_RECEIPT.md`） |
+| お客様アカウント拡張 | `extensions/customer-account-receipt`（新しいお客様アカウントの注文ページに「領収書を発行」。App Proxy の画面を開くだけ） |
 
 ## 2. API バージョン
 
