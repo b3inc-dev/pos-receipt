@@ -8,6 +8,7 @@ CREATE TABLE "MemberCardLineIndex" (
     "refreshedAt" TIMESTAMP(3) NOT NULL,
     "entriesJson" TEXT NOT NULL,
     "entryCount" INTEGER NOT NULL,
+    "redactedJson" TEXT NOT NULL DEFAULT '{}',
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "MemberCardLineIndex_pkey" PRIMARY KEY ("id")

@@ -43,6 +43,35 @@ export function removeCustomerFromEntries(map: Map<string, string>, customerId: 
   return removed;
 }
 
+/** customers/redact で外した顧客を残す日数。これより前に始まった表づくりは無いので捨てる */
+export const MEMBER_CARD_REDACTED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** 外した顧客の記録 {"<数字 ID>": 時刻(ms)} を読む。古いもの・形が違うものは捨てる */
+export function parseRedactedCustomers(json: string | null | undefined, now: number): Map<string, number> {
+  const map = new Map<string, number>();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json ?? "{}");
+  } catch {
+    return map;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return map;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (/^\d+$/.test(k) && typeof v === "number" && now - v < MEMBER_CARD_REDACTED_KEEP_MS) map.set(k, v);
+  }
+  return map;
+}
+
+/** 外した顧客を表から除いた写しを返す */
+export function withoutRedactedCustomers(map: Map<string, string>, redacted: Map<string, number>): Map<string, string> {
+  if (redacted.size === 0) return map;
+  const out = new Map<string, string>();
+  for (const [key, gid] of map) {
+    if (!redacted.has(gid.replace(/\D/g, ""))) out.set(key, gid);
+  }
+  return out;
+}
+
 /** 残そうとする表が、DB の行より古いか（全件を作った時刻 → 読み足した時刻の順で比べる） */
 export function isOlderThanSaved(index: LineIndex, saved: { builtAt: Date; refreshedAt: Date }): boolean {
   const savedBuilt = saved.builtAt.getTime();
@@ -53,6 +82,38 @@ export function isOlderThanSaved(index: LineIndex, saved: { builtAt: Date; refre
 async function shopIdFor(shopDomain: string): Promise<string | null> {
   const shop = await prisma.shop.findFirst({ where: { shopDomain }, select: { id: true } });
   return shop?.id ?? null;
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === "P2002";
+}
+
+type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/**
+ * 行を鍵をかけて読んでから書く（読む・比べる・書くを 1 回の操作にする。複数台・redact とぶつからない。#199 見直し P3）。
+ * 行がまだ無いときに 2 台が同時に作ると片方が P2002 になるので、1 回だけ読み直してやり直す。
+ */
+async function withLockedRow(
+  shopId: string,
+  fieldKey: string,
+  fn: (tx: Tx, row: { builtAt: Date; refreshedAt: Date; redactedJson: string } | null) => Promise<void>
+): Promise<void> {
+  const attempt = () =>
+    prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "MemberCardLineIndex" WHERE "shopId" = ${shopId} AND "fieldKey" = ${fieldKey} FOR UPDATE`;
+      const row = await tx.memberCardLineIndex.findUnique({
+        where: { shopId_fieldKey: { shopId, fieldKey } },
+        select: { builtAt: true, refreshedAt: true, redactedJson: true },
+      });
+      await fn(tx, row);
+    });
+  try {
+    await attempt();
+  } catch (err) {
+    if (!isUniqueViolation(err)) throw err;
+    await attempt();
+  }
 }
 
 export const prismaLineIndexStore: LineIndexStore = {
@@ -71,22 +132,24 @@ export const prismaLineIndexStore: LineIndexStore = {
   async save(shopDomain, fieldKey, index) {
     const shopId = await shopIdFor(shopDomain);
     if (!shopId) return;
-    // DB の行のほうが新しい（ほかのサーバー・あとから始まった表づくりが先に残した）ときは上書きしない（#199 見直し P3）
-    const existing = await prisma.memberCardLineIndex.findUnique({
-      where: { shopId_fieldKey: { shopId, fieldKey } },
-      select: { builtAt: true, refreshedAt: true },
-    });
-    if (existing && isOlderThanSaved(index, existing)) return;
-    const data = {
-      builtAt: new Date(index.builtAt),
-      refreshedAt: new Date(index.refreshedAt),
-      entriesJson: serializeLineIndexEntries(index.map),
-      entryCount: index.map.size,
-    };
-    await prisma.memberCardLineIndex.upsert({
-      where: { shopId_fieldKey: { shopId, fieldKey } },
-      create: { shopId, fieldKey, ...data },
-      update: data,
+    await withLockedRow(shopId, fieldKey, async (tx, existing) => {
+      // DB の行のほうが新しい（ほかのサーバー・あとから始まった表づくりが先に残した）ときは上書きしない（#199 見直し P3）
+      if (existing && isOlderThanSaved(index, existing)) return;
+      // redact の前に始まった表づくりでも、外した顧客は書き戻さない（再起動してメモリの記録が消えても DB の記録で外す）
+      const redacted = parseRedactedCustomers(existing?.redactedJson, Date.now());
+      const entries = withoutRedactedCustomers(index.map, redacted);
+      const data = {
+        builtAt: new Date(index.builtAt),
+        refreshedAt: new Date(index.refreshedAt),
+        entriesJson: serializeLineIndexEntries(entries),
+        entryCount: entries.size,
+        redactedJson: JSON.stringify(Object.fromEntries(redacted)),
+      };
+      await tx.memberCardLineIndex.upsert({
+        where: { shopId_fieldKey: { shopId, fieldKey } },
+        create: { shopId, fieldKey, ...data },
+        update: data,
+      });
     });
   },
 };
@@ -95,16 +158,28 @@ export const prismaLineIndexStore: LineIndexStore = {
 export async function redactMemberCardCustomer(shopDomain: string, customerId: string | number): Promise<number> {
   const shopId = await shopIdFor(shopDomain);
   if (!shopId) return 0;
-  const rows = await prisma.memberCardLineIndex.findMany({ where: { shopId } });
+  const numeric = String(customerId).replace(/\D/g, "");
+  if (!numeric) return 0;
+  const rows = await prisma.memberCardLineIndex.findMany({ where: { shopId }, select: { fieldKey: true } });
   let removed = 0;
-  for (const row of rows) {
-    const map = parseLineIndexEntries(row.entriesJson);
-    const n = removeCustomerFromEntries(map, customerId);
-    if (n === 0) continue;
-    removed += n;
-    await prisma.memberCardLineIndex.update({
-      where: { id: row.id },
-      data: { entriesJson: serializeLineIndexEntries(map), entryCount: map.size },
+  for (const { fieldKey } of rows) {
+    await withLockedRow(shopId, fieldKey, async (tx) => {
+      const row = await tx.memberCardLineIndex.findUnique({ where: { shopId_fieldKey: { shopId, fieldKey } } });
+      if (!row) return;
+      const map = parseLineIndexEntries(row.entriesJson);
+      removed += removeCustomerFromEntries(map, numeric);
+      // 外した顧客を覚えておき、redact の前に始まった表づくりが残しに来ても外す（30 日で捨てる）
+      const now = Date.now();
+      const redacted = parseRedactedCustomers(row.redactedJson, now);
+      redacted.set(numeric, now);
+      await tx.memberCardLineIndex.update({
+        where: { shopId_fieldKey: { shopId, fieldKey } },
+        data: {
+          entriesJson: serializeLineIndexEntries(map),
+          entryCount: map.size,
+          redactedJson: JSON.stringify(Object.fromEntries(redacted)),
+        },
+      });
     });
   }
   return removed;

@@ -589,6 +589,8 @@ model MemberCardLineIndex {
   /// {"<LINE ID の SHA-256>": "gid://shopify/Customer/…"} の JSON
   entriesJson String
   entryCount  Int
+  /// customers/redact で外した顧客 {"<顧客の数字 ID>": 外した時刻(ms)}。redact の前に始まった表づくりが書き戻さないよう、残すときに外す（30 日で捨てる）
+  redactedJson String  @default("{}")
   updatedAt   DateTime @updatedAt
 
   @@unique([shopId, fieldKey])

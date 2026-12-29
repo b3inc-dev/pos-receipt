@@ -4,18 +4,54 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 
-const rows: Array<{ id: string; shopId: string; fieldKey: string; entriesJson: string; entryCount: number }> = [];
+type Row = {
+  id: string;
+  shopId: string;
+  fieldKey: string;
+  entriesJson: string;
+  entryCount: number;
+  builtAt?: Date;
+  refreshedAt?: Date;
+  redactedJson?: string;
+};
+const rows: Row[] = [];
+const locks: string[] = [];
+type Where = { id?: string; shopId_fieldKey?: { shopId: string; fieldKey: string } };
+const find = (where: Where) =>
+  rows.find((r) =>
+    where.id ? r.id === where.id : r.shopId === where.shopId_fieldKey!.shopId && r.fieldKey === where.shopId_fieldKey!.fieldKey
+  );
+const table = {
+  findMany: async ({ where }: { where: { shopId: string } }) => rows.filter((r) => r.shopId === where.shopId),
+  findUnique: async ({ where }: { where: Where }) => {
+    const r = find(where);
+    return r ? { builtAt: new Date(0), refreshedAt: new Date(0), redactedJson: "{}", ...r } : null;
+  },
+  update: async ({ where, data }: { where: Where; data: Partial<Row> }) => {
+    const row = find(where)!;
+    Object.assign(row, data);
+    return row;
+  },
+  upsert: async ({ where, create, update }: { where: Where; create: Row; update: Partial<Row> }) => {
+    const row = find(where);
+    if (row) return Object.assign(row, update);
+    const created = { ...create, id: `r${rows.length + 1}` };
+    rows.push(created);
+    return created;
+  },
+};
+const tx = {
+  memberCardLineIndex: table,
+  $queryRaw: async (strings: TemplateStringsArray) => {
+    locks.push(strings.join("?"));
+    return [];
+  },
+};
 mock.module("../db.server", {
   defaultExport: {
     shop: { findFirst: async ({ where }: { where: { shopDomain: string } }) => (where.shopDomain === "a.myshopify.com" ? { id: "shopA" } : null) },
-    memberCardLineIndex: {
-      findMany: async ({ where }: { where: { shopId: string } }) => rows.filter((r) => r.shopId === where.shopId),
-      update: async ({ where, data }: { where: { id: string }; data: { entriesJson: string; entryCount: number } }) => {
-        const row = rows.find((r) => r.id === where.id)!;
-        Object.assign(row, data);
-        return row;
-      },
-    },
+    memberCardLineIndex: table,
+    $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
   },
 });
 
@@ -68,5 +104,46 @@ describe("DB の行より古い表で上書きしない（#199 見直し P3）",
     assert.equal(store.isOlderThanSaved({ builtAt: 1100, refreshedAt: 1100, map: new Map() }, saved), false);
     assert.equal(store.isOlderThanSaved({ builtAt: 1000, refreshedAt: 1500, map: new Map() }, saved), true);
     assert.equal(store.isOlderThanSaved({ builtAt: 1000, refreshedAt: 2000, map: new Map() }, saved), false);
+  });
+});
+
+describe("redact の前に始まった表づくりが残しに来ても書き戻さない（#199 見直し P3）", () => {
+  it("redact の記録を DB に残し、残すときに外す（再起動してメモリの記録が消えても）", async () => {
+    rows.length = 0;
+    locks.length = 0;
+    rows.push({
+      id: "r1",
+      shopId: "shopA",
+      fieldKey: "socialplus.line",
+      entriesJson: JSON.stringify({ [KA]: "gid://shopify/Customer/1" }),
+      entryCount: 1,
+      builtAt: new Date(1000),
+      refreshedAt: new Date(1000),
+      redactedJson: "{}",
+    });
+    await store.redactMemberCardCustomer("a.myshopify.com", 2);
+    assert.deepEqual(Object.keys(JSON.parse(rows[0].redactedJson!)), ["2"]);
+    // redact の前に始まった全件の表（顧客 2 を含む）が、あとから残しに来る
+    await store.prismaLineIndexStore.save("a.myshopify.com", "socialplus.line", {
+      builtAt: 2000,
+      refreshedAt: 2000,
+      map: new Map([[KA, "gid://shopify/Customer/1"], [KB, "gid://shopify/Customer/2"]]),
+    });
+    assert.deepEqual(JSON.parse(rows[0].entriesJson), { [KA]: "gid://shopify/Customer/1" });
+    assert.equal(rows[0].entryCount, 1);
+    assert.deepEqual(Object.keys(JSON.parse(rows[0].redactedJson!)), ["2"], "記録は残したまま");
+    assert.ok(locks.length >= 2 && locks.every((q) => q.includes("FOR UPDATE")), "読む・比べる・書くは行に鍵をかけて 1 回の操作で");
+  });
+
+  it("DB の行のほうが新しければ上書きしない", async () => {
+    await store.prismaLineIndexStore.save("a.myshopify.com", "socialplus.line", { builtAt: 1500, refreshedAt: 9000, map: new Map() });
+    assert.equal(rows[0].entryCount, 1);
+  });
+
+  it("30 日より古い記録・形が違う記録は捨てる", () => {
+    const now = Date.parse("2027-02-01T00:00:00Z");
+    const json = JSON.stringify({ "1": now - 1000, "2": now - store.MEMBER_CARD_REDACTED_KEEP_MS - 1, x: now, "3": "a" });
+    assert.deepEqual([...store.parseRedactedCustomers(json, now).keys()], ["1"]);
+    assert.equal(store.parseRedactedCustomers("{", now).size, 0);
   });
 });

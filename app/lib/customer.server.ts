@@ -514,7 +514,8 @@ export async function getMemberIdByLineId(
 
   /**
    * 表を返す。新しい表があればそれ、作りかけがあれば相乗り、無ければ作り始める。待ちすぎたら "timeout"。
-   * 表が 15 分より古く 6 時間より新しければ、変わった人だけ読み足す（全件は見ない）。
+   * 表が 15 分より古く、全件の見直しの間隔（DB に残す店は 24 時間・残さないときは 6 時間）より新しければ、
+   * 変わった人だけ読み足す（全件は見ない）。
    * refreshIfOlderThan を渡すと、表がそれより古いときも読み足す（表にいない人が来たとき）。
    */
   const fieldIndexFor = async (
@@ -544,6 +545,13 @@ export async function getMemberIdByLineId(
       build = buildFieldIndex(field, fieldIndex, incremental)
         .then((outcome) => {
           if (typeof outcome === "object") {
+            const previous = lineIndexCache.get(key);
+            if (!incremental && outcome.map.size === 0 && previous && previous.map.size > 0) {
+              // エラー無しで 0 件だった全件の表で、前の表を置きかえない。置きかえると、そのあとの読み足しで
+              // DB までほぼ空になり、24 時間「見つからない」が続く（#199 見直し P3）
+              console.warn("[member-card] Full index has 0 ids. Keeping previous index:", fieldLabel(field), previous.map.size, "ids");
+              return previous;
+            }
             dropRedactedCustomers(options.shop, outcome);
             lineIndexCache.set(key, outcome);
             saveIndex(key, field, outcome, !incremental);

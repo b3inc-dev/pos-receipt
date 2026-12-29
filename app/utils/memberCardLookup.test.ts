@@ -493,4 +493,18 @@ describe("会員証の表を DB に残す（T さんの決定 2026-12-29・案 B
     await getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
     assert.equal(calls, 2);
   });
+
+  it("エラー無しで 0 件の全件の表で、メモリの前の表を置きかえない（#199 見直し P3）", async () => {
+    const clock = Date.parse("2026-12-30T05:00:00Z");
+    const old = clock - 25 * 60 * 60 * 1000;
+    const initial: LineIndex = { builtAt: old, refreshedAt: old, map: new Map([[memberCardLineKey("Uaaa"), "gid://shopify/Customer/1"]]) };
+    const { admin } = fakeAdmin([[]]);
+    const { store, saved } = fakeStore(initial);
+    await getMemberIdByLineId(admin, "Uzzz", { ...base, now: () => clock, indexStore: store });
+    await flush();
+    assert.equal(saved.length, 0);
+    const { admin: admin2 } = fakeAdmin([[customer(1, "Uaaa")]], { tagNodes: [] });
+    const r = await getMemberIdByLineId(admin2, "Uaaa", { ...base, now: () => clock, indexStore: store });
+    assert.equal(r.ok && r.memberId, "M1", "前の表で見つかる");
+  });
 });
