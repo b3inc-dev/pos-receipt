@@ -86,3 +86,50 @@ export const PLAN_CASES: Record<string, Record<string, unknown>> = {
     devStore: true,
   },
 };
+
+const DIAGNOSTICS_BASE = {
+  shop: { id: "shop1", domain: "dev.myshopify.com", planCode: "lite", planLabel: "Liteプラン" },
+  isInhouse: false,
+  dbCounts: {
+    locationCount: 3,
+    settlementCount: 120,
+    receiptIssueCount: 45,
+    receiptTemplateCount: 4,
+    budgetCount: 0,
+    footfallCount: 7,
+    salesCacheCount: 90,
+  },
+  recentActivity: { settlementsLast7Days: 21, receiptsLast7Days: 0 },
+  envChecks: [
+    { key: "SHOPIFY_API_KEY", present: true, required: true },
+    { key: "SHOPIFY_API_SECRET", present: true, required: true },
+    { key: "SHOPIFY_APP_URL", present: true, required: true },
+    { key: "DATABASE_URL", present: true, required: true },
+    { key: "SCOPES", present: true, required: true },
+  ],
+  optionalEnvChecks: [
+    { key: "APP_DISTRIBUTION", present: false, required: false },
+    { key: "NODE_ENV", present: true, value: "production", required: false },
+  ],
+  // 画面は toLocaleString("ja-JP") で出す。試験は TZ=Asia/Tokyo で描く
+  checkedAt: "2026-12-29T03:04:05.000Z",
+  memberCardEnabled: false,
+};
+
+/** システム診断（/app/diagnostics・開発ストアだけ）。次に辞書へ移す画面の場面（#199 と別・言葉の切り替え ②） */
+export const DIAGNOSTICS_CASES: Record<string, Record<string, unknown>> = {
+  "公開用・Lite・環境変数そろう": DIAGNOSTICS_BASE,
+  "自社用・全機能・必須の環境変数が 2 つ欠ける": {
+    ...DIAGNOSTICS_BASE,
+    shop: { ...DIAGNOSTICS_BASE.shop, planCode: "unlimited", planLabel: "自社用（無制限）" },
+    isInhouse: true,
+    envChecks: DIAGNOSTICS_BASE.envChecks.map((e) =>
+      e.key === "SCOPES" || e.key === "SHOPIFY_APP_URL" ? { ...e, present: false } : e
+    ),
+    optionalEnvChecks: [
+      { key: "APP_DISTRIBUTION", present: true, required: false },
+      { key: "NODE_ENV", present: false, value: "", required: false },
+    ],
+    memberCardEnabled: true,
+  },
+};

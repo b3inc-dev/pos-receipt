@@ -1,18 +1,22 @@
 /**
  * 画面の文の並びの固定（言葉の切り替え ② の「移す前の HTML の固定」）。
- * ホーム（/app）と料金プラン（/app/plan）を描いて、画面に出る文と、読み上げ・ヒントの属性
+ * ホーム（/app）・料金プラン（/app/plan）・システム診断（/app/diagnostics）を描いて、画面に出る文と、読み上げ・ヒントの属性
  *（aria-label・title・placeholder・alt）の日本語を、出てくる順に全文で固定する。
  * 文を辞書に移しても、この試験がそのまま通れば、日本語のスタッフに見える文は 1 文字も変わっていない。
  * Polaris の読み上げ用の文（「…。このページの準備が整いました」「情報」「成功」など）も今の HTML のとおり入れている。
  * 日本語の文を変えるときは、この試験も一緒に変える。
+ * システム診断は確認日時を toLocaleString("ja-JP") で出すので、日本時間で描く（下の TZ）。
  */
+process.env.TZ = "Asia/Tokyo";
 import assert from "node:assert/strict";
 import { describe, mock, test } from "node:test";
 import { renderRoute, screenTextSequence } from "./screenTextSnapshot.testkit";
-import { HOME_CASES, PLAN_CASES } from "./screenTextCases.testkit";
+import { DIAGNOSTICS_CASES, HOME_CASES, PLAN_CASES } from "./screenTextCases.testkit";
 
 mock.module("../shopify.server", { namedExports: { authenticate: {} } });
-mock.module("./devStore.server", { namedExports: { isDevelopmentStore: async () => false } });
+mock.module("./devStore.server", {
+  namedExports: { isDevelopmentStore: async () => false, requireDevelopmentStore: async () => {} },
+});
 mock.module("./shopResolver.server", { namedExports: { resolveShop: async () => ({}) } });
 mock.module("./appSettings.server", {
   namedExports: { getAppSetting: async () => null, GENERAL_SETTINGS_KEY: "general" },
@@ -26,6 +30,11 @@ async function renderHome(data: Record<string, unknown>) {
 async function renderPlan(data: Record<string, unknown>) {
   const { default: PlanPage } = await import("../routes/app.plan");
   return renderRoute("/app/plan", PlanPage, data);
+}
+
+async function renderDiagnostics(data: Record<string, unknown>) {
+  const { default: DiagnosticsPage } = await import("../routes/app.diagnostics");
+  return renderRoute("/app/diagnostics", DiagnosticsPage, data);
 }
 
 describe("取り出し方", () => {
@@ -589,4 +598,208 @@ describe("料金プランの画面の文の並び", () => {
     ]);
   });
 
+});
+
+describe("システム診断の文の並び（次に辞書へ移す画面）", () => {
+  test("公開用・Lite・環境変数そろう", async () => {
+    const seq = screenTextSequence(await renderDiagnostics(DIAGNOSTICS_CASES["公開用・Lite・環境変数そろう"]));
+    assert.deepEqual(seq, [
+      "システム診断。このページの準備が整いました",
+      "[aria-label] ホーム",
+      "システム診断",
+      "確認日時: 2026/12/29 12:04:05",
+      "[aria-label] ページ内メニュー",
+      "一般設定",
+      "ポイント/会員施策",
+      "料金プラン",
+      "[aria-label] その他のビュー",
+      "その他のビュー",
+      "高度な設定",
+      "閉じる",
+      "診断・過去データ取込など、日常運用以外の操作です。",
+      "システム診断",
+      "過去データ取込",
+      "ショップ情報",
+      "現在接続中のショップとプランを確認します。",
+      "接続ショップ",
+      "成功",
+      "接続済み",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "項目",
+      "値",
+      "ショップドメイン",
+      "dev.myshopify.com",
+      "内部ID",
+      "shop1",
+      "プランコード",
+      "lite",
+      "プランラベル",
+      "Liteプラン",
+      "自社用モード",
+      "無効",
+      "DB テーブル件数",
+      "このショップのデータベースレコード数です。接続・書き込みが正常に機能しているか確認できます。",
+      "レコード数",
+      "成功",
+      "DB 接続正常",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "テーブル",
+      "件数",
+      "Location（ロケーション）",
+      "3",
+      "Settlement（精算）",
+      "120",
+      "ReceiptIssue（領収書発行）",
+      "45",
+      "ReceiptTemplate（テンプレート）",
+      "4",
+      "Budget（予算）",
+      "0",
+      "FootfallReport（入店数）",
+      "7",
+      "SalesSummaryCacheDaily（売上キャッシュ）",
+      "90",
+      "直近 7 日間のアクティビティ",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "種別",
+      "件数",
+      "精算",
+      "21",
+      "領収書発行",
+      "0",
+      "環境変数",
+      "必須・任意の環境変数の設定状態を確認します。値は表示されません。",
+      "必須環境変数",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "環境変数",
+      "状態",
+      "SHOPIFY_API_KEY",
+      "✓ 設定済み",
+      "SHOPIFY_API_SECRET",
+      "✓ 設定済み",
+      "SHOPIFY_APP_URL",
+      "✓ 設定済み",
+      "DATABASE_URL",
+      "✓ 設定済み",
+      "SCOPES",
+      "✓ 設定済み",
+      "任意環境変数",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "環境変数",
+      "状態",
+      "値（一部）",
+      "APP_DISTRIBUTION",
+      "未設定",
+      "—",
+      "NODE_ENV",
+      "設定済み",
+      "production",
+    ]);
+  });
+  test("自社用・全機能・必須の環境変数が 2 つ欠ける", async () => {
+    const seq = screenTextSequence(await renderDiagnostics(DIAGNOSTICS_CASES["自社用・全機能・必須の環境変数が 2 つ欠ける"]));
+    assert.deepEqual(seq, [
+      "システム診断。このページの準備が整いました",
+      "[aria-label] ホーム",
+      "システム診断",
+      "確認日時: 2026/12/29 12:04:05",
+      "[aria-label] ページ内メニュー",
+      "一般設定",
+      "ポイント/会員施策",
+      "料金プラン",
+      "会員証",
+      "[aria-label] その他のビュー",
+      "その他のビュー",
+      "高度な設定",
+      "閉じる",
+      "診断・過去データ取込など、日常運用以外の操作です。",
+      "システム診断",
+      "過去データ取込",
+      "必須環境変数が未設定です: SHOPIFY_APP_URL, SCOPES",
+      "ショップ情報",
+      "現在接続中のショップとプランを確認します。",
+      "接続ショップ",
+      "成功",
+      "接続済み",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "項目",
+      "値",
+      "ショップドメイン",
+      "dev.myshopify.com",
+      "内部ID",
+      "shop1",
+      "プランコード",
+      "unlimited",
+      "プランラベル",
+      "自社用（無制限）",
+      "自社用モード",
+      "有効",
+      "DB テーブル件数",
+      "このショップのデータベースレコード数です。接続・書き込みが正常に機能しているか確認できます。",
+      "レコード数",
+      "成功",
+      "DB 接続正常",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "テーブル",
+      "件数",
+      "Location（ロケーション）",
+      "3",
+      "Settlement（精算）",
+      "120",
+      "ReceiptIssue（領収書発行）",
+      "45",
+      "ReceiptTemplate（テンプレート）",
+      "4",
+      "Budget（予算）",
+      "0",
+      "FootfallReport（入店数）",
+      "7",
+      "SalesSummaryCacheDaily（売上キャッシュ）",
+      "90",
+      "直近 7 日間のアクティビティ",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "種別",
+      "件数",
+      "精算",
+      "21",
+      "領収書発行",
+      "0",
+      "環境変数",
+      "必須・任意の環境変数の設定状態を確認します。値は表示されません。",
+      "必須環境変数",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "環境変数",
+      "状態",
+      "SHOPIFY_API_KEY",
+      "✓ 設定済み",
+      "SHOPIFY_API_SECRET",
+      "✓ 設定済み",
+      "SHOPIFY_APP_URL",
+      "✗ 未設定",
+      "DATABASE_URL",
+      "✓ 設定済み",
+      "SCOPES",
+      "✗ 未設定",
+      "任意環境変数",
+      "[aria-label] 表leftを1列スクロールする",
+      "[aria-label] 表rightを1列スクロールする",
+      "環境変数",
+      "状態",
+      "値（一部）",
+      "APP_DISTRIBUTION",
+      "設定済み",
+      "—",
+      "NODE_ENV",
+      "未設定",
+    ]);
+  });
 });
