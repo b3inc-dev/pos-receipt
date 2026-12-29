@@ -151,6 +151,12 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
 export const MEMBER_CARD_INDEX_TTL_MS = 15 * 60 * 1000;
 /** 全件を見直す間隔。これより新しい表は、変わった人（updated_at）だけ読み足して使う。 */
 export const MEMBER_CARD_FULL_REBUILD_MS = 6 * 60 * 60 * 1000;
+/**
+ * 表を DB に残す店（indexStore を渡す route）は、全件の見直しを 24 時間に 1 回にする（夜中 4:00 の作り直しがあるので、
+ * 昼の 10:00・16:00・22:00 ごろに精算の時間帯で約 28 分の全件を読まない。#199 見直し P2）。
+ * 古い行は、表で見つけた人を読み直して今の LINE ID と合うか確かめるので、別の人は返さない。
+ */
+export const MEMBER_CARD_FULL_REBUILD_WITH_DB_MS = 24 * 60 * 60 * 1000;
 /** 表にいない人が来たとき、表がこれより古ければ変わった人だけ読み足してから答える（連携したばかりの人のため）。 */
 export const MEMBER_CARD_MISS_REFRESH_MS = 2 * 60 * 1000;
 /** 読み足すときに前の時刻からさかのぼる幅（時計のずれ・反映の遅れの分）。 */
@@ -202,6 +208,7 @@ export function resetMemberCardLineIndex(): void {
   lineIndexBuilds.clear();
   lineIndexLoads.clear();
   lineIndexSavedAt.clear();
+  redactedCustomers.clear();
 }
 
 /**
@@ -212,10 +219,29 @@ export function memberCardLineKey(lineUserId: string): string {
   return createHash("sha256").update(lineUserId.trim().toLowerCase()).digest("hex");
 }
 
+/**
+ * customers/redact で外した顧客（店ごと）。redact の前に始まった表づくりが終わったとき、
+ * 消した顧客の行を書き戻さないよう、表に入れる前にもう一度外す（#199 見直し P2）。
+ */
+const redactedCustomers = new Map<string, Set<string>>();
+
+/** 作り終えた表から、redact した顧客を外す */
+function dropRedactedCustomers(shop: string | undefined, index: LineIndex): void {
+  const ids = redactedCustomers.get(shop ?? "");
+  if (!ids || ids.size === 0) return;
+  for (const [lineKey, gid] of index.map) {
+    const numeric = numericCustomerId(gid);
+    if (numeric && ids.has(numeric)) index.map.delete(lineKey);
+  }
+}
+
 /** customers/redact: メモリの表からその顧客を外す（DB は memberCardLineIndexStore.server.ts で外す）。 */
 export function forgetMemberCardCustomer(shop: string, customerId: string | number): number {
   const numeric = String(customerId).replace(/\D/g, "");
   if (!numeric) return 0;
+  const ids = redactedCustomers.get(shop) ?? new Set<string>();
+  ids.add(numeric);
+  redactedCustomers.set(shop, ids);
   let removed = 0;
   for (const [key, index] of lineIndexCache) {
     if (!key.startsWith(`${shop}\n`)) continue;
@@ -293,7 +319,8 @@ export async function getMemberIdByLineId(
   const waitMs = options.waitMs ?? MEMBER_CARD_WAIT_MS;
   const pagePauseMs = options.pagePauseMs ?? MEMBER_CARD_PAGE_PAUSE_MS;
   const indexTtlMs = options.indexTtlMs ?? MEMBER_CARD_INDEX_TTL_MS;
-  const fullRebuildMs = options.fullRebuildMs ?? MEMBER_CARD_FULL_REBUILD_MS;
+  const fullRebuildMs =
+    options.fullRebuildMs ?? (options.indexStore ? MEMBER_CARD_FULL_REBUILD_WITH_DB_MS : MEMBER_CARD_FULL_REBUILD_MS);
   const missRefreshMs = options.missRefreshMs ?? MEMBER_CARD_MISS_REFRESH_MS;
   const adminRefreshMs = options.adminRefreshMs ?? MEMBER_CARD_ADMIN_REFRESH_MS;
   const moneyWorkActive = options.moneyWorkActive ?? settlementWorkActive;
@@ -450,6 +477,7 @@ export async function getMemberIdByLineId(
         .load(shop, fieldLabel(field))
         .then((saved) => {
           if (saved && !lineIndexCache.has(key)) {
+            dropRedactedCustomers(shop, saved);
             lineIndexCache.set(key, saved);
             console.info(
               "[member-card] Index loaded from DB:", fieldLabel(field), saved.map.size, "ids,",
@@ -459,6 +487,8 @@ export async function getMemberIdByLineId(
         })
         .catch((err) => {
           console.warn("[member-card] Could not load index from DB:", fieldLabel(field), err instanceof Error ? err.message : err);
+          // 一度の失敗で二度と読まない、にならないよう、次の問い合わせでもう一度読む（#199 見直し P3）
+          lineIndexLoads.delete(key);
         });
       lineIndexLoads.set(key, loading);
     }
@@ -469,6 +499,11 @@ export async function getMemberIdByLineId(
   const saveIndex = (key: string, field: LineIdField, index: LineIndex, full: boolean) => {
     const store = options.indexStore;
     if (!store || !options.shop) return;
+    if (full && index.map.size === 0) {
+      // エラー無しで 0 件だった全件の表で、DB の表を消さない（#199 見直し P3）
+      console.warn("[member-card] Full index has 0 ids. Not saving to DB:", fieldLabel(field));
+      return;
+    }
     const last = lineIndexSavedAt.get(key);
     if (!full && last !== undefined && now() - last < MEMBER_CARD_INCREMENTAL_SAVE_MS) return;
     lineIndexSavedAt.set(key, now());
@@ -509,6 +544,7 @@ export async function getMemberIdByLineId(
       build = buildFieldIndex(field, fieldIndex, incremental)
         .then((outcome) => {
           if (typeof outcome === "object") {
+            dropRedactedCustomers(options.shop, outcome);
             lineIndexCache.set(key, outcome);
             saveIndex(key, field, outcome, !incremental);
           }

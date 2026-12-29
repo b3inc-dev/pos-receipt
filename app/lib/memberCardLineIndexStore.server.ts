@@ -43,6 +43,13 @@ export function removeCustomerFromEntries(map: Map<string, string>, customerId: 
   return removed;
 }
 
+/** 残そうとする表が、DB の行より古いか（全件を作った時刻 → 読み足した時刻の順で比べる） */
+export function isOlderThanSaved(index: LineIndex, saved: { builtAt: Date; refreshedAt: Date }): boolean {
+  const savedBuilt = saved.builtAt.getTime();
+  if (index.builtAt !== savedBuilt) return index.builtAt < savedBuilt;
+  return index.refreshedAt < saved.refreshedAt.getTime();
+}
+
 async function shopIdFor(shopDomain: string): Promise<string | null> {
   const shop = await prisma.shop.findFirst({ where: { shopDomain }, select: { id: true } });
   return shop?.id ?? null;
@@ -64,6 +71,12 @@ export const prismaLineIndexStore: LineIndexStore = {
   async save(shopDomain, fieldKey, index) {
     const shopId = await shopIdFor(shopDomain);
     if (!shopId) return;
+    // DB の行のほうが新しい（ほかのサーバー・あとから始まった表づくりが先に残した）ときは上書きしない（#199 見直し P3）
+    const existing = await prisma.memberCardLineIndex.findUnique({
+      where: { shopId_fieldKey: { shopId, fieldKey } },
+      select: { builtAt: true, refreshedAt: true },
+    });
+    if (existing && isOlderThanSaved(index, existing)) return;
     const data = {
       builtAt: new Date(index.builtAt),
       refreshedAt: new Date(index.refreshedAt),

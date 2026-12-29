@@ -60,3 +60,13 @@ describe("customers/redact", () => {
     assert.equal(await store.redactMemberCardCustomer("unknown.myshopify.com", 1), 0, "知らない店は何もしない");
   });
 });
+
+describe("DB の行より古い表で上書きしない（#199 見直し P3）", () => {
+  it("全件を作った時刻 → 読み足した時刻の順で比べる", () => {
+    const saved = { builtAt: new Date(1000), refreshedAt: new Date(2000) };
+    assert.equal(store.isOlderThanSaved({ builtAt: 900, refreshedAt: 5000, map: new Map() }, saved), true);
+    assert.equal(store.isOlderThanSaved({ builtAt: 1100, refreshedAt: 1100, map: new Map() }, saved), false);
+    assert.equal(store.isOlderThanSaved({ builtAt: 1000, refreshedAt: 1500, map: new Map() }, saved), true);
+    assert.equal(store.isOlderThanSaved({ builtAt: 1000, refreshedAt: 2000, map: new Map() }, saved), false);
+  });
+});

@@ -440,4 +440,57 @@ describe("会員証の表を DB に残す（T さんの決定 2026-12-29・案 B
     const other = await getMemberIdByLineId(admin, "Ubbb", base);
     assert.equal(other.ok && other.memberId, "M2", "ほかの人は残る");
   });
+
+  it("DB に表がある店は、7 時間たっても全件を見ずに読み足す（全件の見直しは 24 時間・#199 見直し P2）", async () => {
+    const clock = Date.parse("2026-12-30T05:00:00Z");
+    const builtAt = clock - 7 * 60 * 60 * 1000;
+    const initial: LineIndex = { builtAt, refreshedAt: builtAt, map: new Map([[memberCardLineKey("Uaaa"), "gid://shopify/Customer/1"]]) };
+    const { admin, scans, refreshes } = fakeAdmin([[customer(1, "Uaaa")]]);
+    const { store } = fakeStore(initial);
+    const r = await getMemberIdByLineId(admin, "Uaaa", { ...base, now: () => clock, indexStore: store });
+    assert.equal(r.ok && r.memberId, "M1");
+    assert.equal(scans(), 0);
+    assert.equal(refreshes(), 1);
+  });
+
+  it("redact の前に始まった表づくりが終わっても、消した顧客を書き戻さない（#199 見直し P2）", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    const { admin } = fakeAdmin([[customer(1, "Uaaa"), customer(2, "Ubbb")]], { scanGate: gate });
+    const { store, saved } = fakeStore();
+    const p = getMemberIdByLineId(admin, "Ubbb", { ...base, indexStore: store });
+    await flush();
+    forgetMemberCardCustomer(SHOP, 1);
+    open();
+    const r = await p;
+    assert.equal(r.ok && r.memberId, "M2");
+    await flush();
+    assert.deepEqual([...saved[0].map.values()], ["gid://shopify/Customer/2"]);
+    const gone = await getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
+    assert.deepEqual(gone, { ok: false, error: "CUSTOMER_NOT_FOUND" });
+  });
+
+  it("エラー無しで 0 件の全件の表は DB に残さない（#199 見直し P3）", async () => {
+    const { admin } = fakeAdmin([[]]);
+    const { store, saved } = fakeStore();
+    await getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
+    await flush();
+    assert.equal(saved.length, 0);
+  });
+
+  it("DB の読み込みに 1 回失敗しても、次の問い合わせでもう一度読む（#199 見直し P3）", async () => {
+    let calls = 0;
+    const store: LineIndexStore = {
+      load: async () => {
+        calls += 1;
+        throw new Error("db busy");
+      },
+      save: async () => {},
+    };
+    // 全件の作りが失敗する admin（メモリに表ができない）で 2 回問い合わせる
+    const { admin } = fakeAdmin([[customer(1, "Uaaa")]], { scanError: new Error("boom") });
+    await getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
+    await getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
+    assert.equal(calls, 2);
+  });
 });
