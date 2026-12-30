@@ -295,6 +295,23 @@ export function orderHasRefundWithoutLocation(order: {
 }
 
 /**
+ * ロケーションの付かない返金 TX の id（並べ替え済み）。端末の読み足しの結果を覚えるときのキーに使う
+ *（新しい返金が増えたら id が変わるので読み直す）。
+ */
+export function refundTxIdsWithoutLocation(order: {
+  transactions?: TxWithLocation[] | null;
+  refunds?: Array<{ transactions?: TxWithLocation[] | null }> | null;
+}): string[] {
+  const ids = new Set<string>();
+  const add = (tx: TxWithLocation) => {
+    if (String(tx?.kind ?? "").toUpperCase() === "REFUND" && !tx?.location?.id && tx?.id) ids.add(String(tx.id));
+  };
+  (order.transactions ?? []).forEach(add);
+  (order.refunds ?? []).forEach((r) => (r.transactions ?? []).forEach(add));
+  return [...ids].sort();
+}
+
+/**
  * 読み足した端末（device）を、注文の取引と返金の取引に id で入れる。
  * 端末が無い取引・id の合わない取引はそのまま。
  */

@@ -60,6 +60,7 @@ import {
   locationGidMatches,
   mergePosDeviceTxExtras,
   orderHasRefundWithoutLocation,
+  refundTxIdsWithoutLocation,
   type PosDeviceTxExtra,
 } from "./refundAggregationPure.server";
 import {
@@ -193,6 +194,8 @@ export interface SettlementPreviewDTO {
    * 通常時は入れない（重くなるため）。
    */
   debug?: SettlementPreviewDebugDTO;
+  /** POS のキャンセル返金の端末を読めなかった注文の数（1 件以上のときだけ。その注文は前の数え方のまま。#190 見直し P2） */
+  refundDeviceLookupFailedCount?: number;
   /**
    * 特殊返金のうち支払方法の行にきちんと載せられなかったもの（無いときは入れない）。
    * マスタに無い返金方法は「未分類」の行に入っている。精算は確定できる（合計は正しい）。
@@ -285,6 +288,8 @@ export interface SettlementPreviewDebugDTO {
    * 実行時 resolve 結果が不一致だった件数（金額ロジックは metafield 優先のまま）
    */
   refundAttributionMismatchCount?: number;
+  /** POS のキャンセル返金の端末を読めなかった注文の数（その注文は前の数え方のまま。#190 見直し P2） */
+  refundDeviceLookupFailedCount?: number;
 }
 
 // ── Gateway Labels（支払方法マスタ未設定時はフォールバックを paymentMethod.server で使用） ───
@@ -547,6 +552,7 @@ async function fetchAllOrders(
   admin: AdminClient,
   query: string,
   sortKey: "CREATED_AT" | "UPDATED_AT" = "CREATED_AT",
+  stats?: PosDeviceLookupStats,
 ): Promise<ShopifyOrder[]> {
   const orders: ShopifyOrder[] = [];
   let cursor: string | null = null;
@@ -604,7 +610,7 @@ async function fetchAllOrders(
   // POS 端末の返金でロケーションが付かないもの（POS の注文のキャンセル）は販売した店にする。
   // settlementOrders には項目を足さない（#187 で 1 回のコストが 1136 になり上限 1000 を超えた）。
   // ロケーションの無い返金がある注文だけ、別の小さい問い合わせで端末（device）を読み足す。
-  return fillPosDeviceRefundLocationsForOrders(admin, orders);
+  return fillPosDeviceRefundLocationsForOrders(admin, orders, stats);
 }
 
 /** 返金 TX の端末を読み足す問い合わせ（元の決済 parentTransaction は settlementOrders で読んでいる）（1 回に読む注文の数は POS_DEVICE_LOOKUP_CHUNK） */
@@ -627,7 +633,52 @@ const ORDER_REFUND_DEVICES_QUERY = `#graphql
  * transactions(first: 50) に device・parentTransaction.location まで読む）より必ず軽くする。
  * 対象は POS の注文（retailLocation あり）でロケーションの無い返金があるものだけなので、1 日に数件の想定。
  */
-export const POS_DEVICE_LOOKUP_CHUNK = 1;
+export const POS_DEVICE_LOOKUP_CHUNK = 5;
+
+/**
+ * 1 回の精算（buildSettlementPreview）の中の端末の読み足しの記録。
+ * 読めなかった注文を数えて、preview に出す（#190 見直し P2）。
+ */
+export type PosDeviceLookupStats = { failedOrderIds: Set<string> };
+
+/**
+ * 読み足した端末を注文ごとに覚えておく（#190 見直し P2）。1 回の精算の中で fetchAllOrders を 4 回以上呼び、
+ * 売上サマリーは「日数 × 店」で精算の集計をくり返すので、同じ注文を何度も読まない。
+ * キーは「注文 id + ロケーションの無い返金 TX の id」。返金が増えたらキーが変わり読み直す。
+ * 返金の端末はあとから変わらないので、30 分覚える。
+ */
+const POS_DEVICE_CACHE_TTL_MS = 30 * 60 * 1000;
+const POS_DEVICE_CACHE_MAX = 2000;
+const posDeviceCache = new Map<string, { at: number; extras: PosDeviceTxExtra[] }>();
+
+function posDeviceCacheKey(order: ShopifyOrder): string {
+  return `${order.id}|${refundTxIdsWithoutLocation(order).join(",")}`;
+}
+
+function getCachedPosDevices(key: string, now: number): PosDeviceTxExtra[] | undefined {
+  const hit = posDeviceCache.get(key);
+  if (!hit) return undefined;
+  if (now - hit.at > POS_DEVICE_CACHE_TTL_MS) {
+    posDeviceCache.delete(key);
+    return undefined;
+  }
+  return hit.extras;
+}
+
+function setCachedPosDevices(key: string, extras: PosDeviceTxExtra[], now: number): void {
+  posDeviceCache.delete(key);
+  posDeviceCache.set(key, { at: now, extras });
+  while (posDeviceCache.size > POS_DEVICE_CACHE_MAX) {
+    const oldest = posDeviceCache.keys().next().value;
+    if (oldest === undefined) break;
+    posDeviceCache.delete(oldest);
+  }
+}
+
+/** 試験用: 覚えた端末を消す */
+export function resetPosDeviceLookupCacheForTest(): void {
+  posDeviceCache.clear();
+}
 
 /**
  * Shopify が返す 1 回の問い合わせの重さ（requestedQueryCost）をログに出す。上限は 1000。
@@ -641,31 +692,67 @@ function logRequestedQueryCost(context: string, json: unknown): void {
   else console.info("[shopify-graphql]", context, "requestedQueryCost", cost);
 }
 
+/** 注文の端末を読む（1 回に ids の数だけ）。読めた注文の分だけ返す */
+async function queryPosDevices(admin: AdminClient, ids: string[]): Promise<Map<string, PosDeviceTxExtra[]>> {
+  const json = await adminGraphqlWithRetry<{
+    data?: { nodes?: Array<{ id?: string; transactions?: PosDeviceTxExtra[] } | null> };
+    errors?: Array<{ message?: string }>;
+    extensions?: { cost?: { requestedQueryCost?: number } };
+  }>(admin, ORDER_REFUND_DEVICES_QUERY, { variables: { ids } }, "settlementRefundDevices");
+  logRequestedQueryCost("settlementRefundDevices", json);
+  if (json.errors?.length) throw new Error(json.errors.map((e) => e.message).join("; "));
+  const out = new Map<string, PosDeviceTxExtra[]>();
+  for (const n of json.data?.nodes ?? []) {
+    if (n?.id) out.set(n.id, n.transactions ?? []);
+  }
+  return out;
+}
+
 async function fillPosDeviceRefundLocationsForOrders(
   admin: AdminClient,
   orders: ShopifyOrder[],
+  stats?: PosDeviceLookupStats,
 ): Promise<ShopifyOrder[]> {
   // オンラインストアの注文（retailLocation 無し）は POS の返金にならないので読まない
   const targets = orders.filter((o) => !!o.retailLocation?.id && orderHasRefundWithoutLocation(o));
   if (targets.length === 0) return orders;
+  const now = Date.now();
   const extraById = new Map<string, PosDeviceTxExtra[]>();
-  for (let i = 0; i < targets.length; i += POS_DEVICE_LOOKUP_CHUNK) {
-    const ids = targets.slice(i, i + POS_DEVICE_LOOKUP_CHUNK).map((o) => o.id);
-    try {
-      const json = await adminGraphqlWithRetry<{
-        data?: { nodes?: Array<{ id?: string; transactions?: PosDeviceTxExtra[] } | null> };
-        errors?: Array<{ message?: string }>;
-        extensions?: { cost?: { requestedQueryCost?: number } };
-      }>(admin, ORDER_REFUND_DEVICES_QUERY, { variables: { ids } }, "settlementRefundDevices");
-      logRequestedQueryCost("settlementRefundDevices", json);
-      if (json.errors?.length) throw new Error(json.errors.map((e) => e.message).join("; "));
-      for (const n of json.data?.nodes ?? []) {
-        if (n?.id) extraById.set(n.id, n.transactions ?? []);
-      }
-    } catch (e) {
-      // 読めなかった注文は今までどおり（POS 以外の返金として数える）。精算全体は止めない
-      console.warn("[settlement] refund device lookup failed:", e instanceof Error ? e.message : e);
+  const toRead: ShopifyOrder[] = [];
+  for (const o of targets) {
+    const cached = getCachedPosDevices(posDeviceCacheKey(o), now);
+    if (cached) extraById.set(o.id, cached);
+    else if (!toRead.some((t) => t.id === o.id)) toRead.push(o);
+  }
+  const remember = (read: Map<string, PosDeviceTxExtra[]>) => {
+    for (const o of toRead) {
+      const extras = read.get(o.id);
+      if (!extras) continue;
+      extraById.set(o.id, extras);
+      setCachedPosDevices(posDeviceCacheKey(o), extras, Date.now());
     }
+  };
+  for (let i = 0; i < toRead.length; i += POS_DEVICE_LOOKUP_CHUNK) {
+    const ids = toRead.slice(i, i + POS_DEVICE_LOOKUP_CHUNK).map((o) => o.id);
+    try {
+      remember(await queryPosDevices(admin, ids));
+    } catch (e) {
+      console.warn("[settlement] refund device lookup failed:", ids.length, "orders,", e instanceof Error ? e.message : e);
+      // まとめて読めなかったら 1 件ずつ読み直す（重さの上限などでまとめた回だけ失敗したとき）
+      if (ids.length > 1) {
+        for (const id of ids) {
+          try {
+            remember(await queryPosDevices(admin, [id]));
+          } catch (e1) {
+            console.warn("[settlement] refund device lookup failed:", 1, "order,", e1 instanceof Error ? e1.message : e1);
+          }
+        }
+      }
+    }
+  }
+  // 読めなかった注文は今までどおり（POS 以外の返金として数える）。精算全体は止めないが、数を preview に出す
+  for (const o of targets) {
+    if (!extraById.has(o.id)) stats?.failedOrderIds.add(o.id);
   }
   return orders.map((o) => {
     const extra = extraById.get(o.id);
@@ -944,17 +1031,19 @@ async function buildSettlementPreviewImpl(
   // 値は二重引用符で囲む（囲まないと時刻が効かず前の日の注文が混ざる。shopifySearchDate.ts）
   const qRefundUpdated = `${searchDateRange("updated_at", dayRange.startUtcIso, dayRange.endUtcIso)} tag_not:settlement`;
 
-  const createdRaw   = await fetchAllOrders(admin, qCreated, "CREATED_AT");
+  // 端末の読み足し（POS のキャンセル返金）で読めなかった注文を数える（#190 見直し P2）
+  const deviceLookup: PosDeviceLookupStats = { failedOrderIds: new Set() };
+  const createdRaw   = await fetchAllOrders(admin, qCreated, "CREATED_AT", deviceLookup);
   await sleep(GRAPHQL_PAGE_DELAY_MS);
-  const updatedRaw   = await fetchAllOrders(admin, qUpdated, "UPDATED_AT");
+  const updatedRaw   = await fetchAllOrders(admin, qUpdated, "UPDATED_AT", deviceLookup);
   await sleep(GRAPHQL_PAGE_DELAY_MS);
-  const cancelledRaw = await fetchAllOrders(admin, qCancelled, "UPDATED_AT");
+  const cancelledRaw = await fetchAllOrders(admin, qCancelled, "UPDATED_AT", deviceLookup);
   await sleep(GRAPHQL_PAGE_DELAY_MS);
   const includeCrossLocationRefunds =
     attributionCtx.mode === "refund_transaction_pos_location";
   const refundUpdatedRaw =
     includeCrossLocationRefunds
-      ? await fetchAllOrders(admin, qRefundUpdated, "UPDATED_AT")
+      ? await fetchAllOrders(admin, qRefundUpdated, "UPDATED_AT", deviceLookup)
       : [];
   if (includeCrossLocationRefunds) {
     await sleep(GRAPHQL_PAGE_DELAY_MS);
@@ -984,7 +1073,7 @@ async function buildSettlementPreviewImpl(
   if (ordersUnion.length === 0) {
     const processedRange = getDayRangeShopifySearchIso(targetDate, timezone);
     const qProcessed = `location_id:${locIdRaw} ${searchDateRange("processed_at", processedRange.start, processedRange.end)} tag_not:settlement -status:cancelled`;
-    const processedRaw = await fetchAllOrders(admin, qProcessed, "CREATED_AT");
+    const processedRaw = await fetchAllOrders(admin, qProcessed, "CREATED_AT", deviceLookup);
     ordersUnion = processedRaw.filter((o) => {
       if (!o.processedAt) return false;
       const t = new Date(o.processedAt).getTime();
@@ -1001,7 +1090,7 @@ async function buildSettlementPreviewImpl(
     // id が読めないときは読まない（空の検索は店の全部の注文になる）
     if (byIdQuery) {
       await sleep(GRAPHQL_PAGE_DELAY_MS);
-      const shiftedRaw = await fetchAllOrders(admin, byIdQuery, "CREATED_AT");
+      const shiftedRaw = await fetchAllOrders(admin, byIdQuery, "CREATED_AT", deviceLookup);
       ordersUnion = unionSettlementOrdersById(ordersUnion, shiftedRaw);
     }
   }
@@ -1388,8 +1477,12 @@ async function buildSettlementPreviewImpl(
           ordersUpdatedAtLocationCount,
           overlayRefundCount,
           refundAttributionMismatchCount: gas.refundAttributionMismatchCount,
+          refundDeviceLookupFailedCount: deviceLookup.failedOrderIds.size,
         }
       : undefined,
+    ...(deviceLookup.failedOrderIds.size > 0
+      ? { refundDeviceLookupFailedCount: deviceLookup.failedOrderIds.size }
+      : {}),
     appliedSpecialRefundEvents: otherEvents.map((e) => ({
       id: e.id,
       eventType: e.eventType,
