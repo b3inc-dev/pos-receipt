@@ -117,4 +117,14 @@ describe("端末の読み足しを覚えて、まとめて読む（#190 見直�
     await fetchSettlementOrdersByIds(admin as never, ids(2));
     assert.deepEqual(deviceCalls.slice(before), [["gid://shopify/Order/2"]], "読めた注文は覚え、読めなかった注文だけ読み直す");
   });
+
+  it("前の取得で読めず、あとの取得で読めた注文は失敗に数えない（#190 見直し P3）", async () => {
+    const stats = { failedOrderIds: new Set<string>() };
+    const broken = fakeAdmin(2, { failIds: ["gid://shopify/Order/2"] });
+    await fetchSettlementOrdersByIds(broken.admin as never, ids(2), stats);
+    assert.deepEqual([...stats.failedOrderIds], ["gid://shopify/Order/2"]);
+    const ok = fakeAdmin(2);
+    await fetchSettlementOrdersByIds(ok.admin as never, ids(2), stats);
+    assert.equal(stats.failedOrderIds.size, 0);
+  });
 });

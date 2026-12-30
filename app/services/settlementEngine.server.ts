@@ -463,10 +463,11 @@ const SETTLEMENT_ORDERS_QUERY = `#graphql
 export async function fetchSettlementOrdersByIds(
   admin: AdminClient,
   orderGids: readonly string[],
+  stats?: PosDeviceLookupStats,
 ): Promise<ShopifyOrder[]> {
   const q = ordersByIdQuery(orderGids);
   if (!q) return [];
-  return fetchAllOrders(admin, q, "CREATED_AT");
+  return fetchAllOrders(admin, q, "CREATED_AT", stats);
 }
 
 /** 注文 GID の一覧から orders(query:) の id 指定を作る */
@@ -752,7 +753,9 @@ async function fillPosDeviceRefundLocationsForOrders(
   }
   // 読めなかった注文は今までどおり（POS 以外の返金として数える）。精算全体は止めないが、数を preview に出す
   for (const o of targets) {
-    if (!extraById.has(o.id)) stats?.failedOrderIds.add(o.id);
+    // 前の取得で読めず、あとの取得で読めた注文は失敗に数えない（#190 見直し P3）
+    if (extraById.has(o.id)) stats?.failedOrderIds.delete(o.id);
+    else stats?.failedOrderIds.add(o.id);
   }
   return orders.map((o) => {
     const extra = extraById.get(o.id);
