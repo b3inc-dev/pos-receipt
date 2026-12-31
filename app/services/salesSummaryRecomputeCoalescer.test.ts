@@ -59,12 +59,12 @@ describe("SalesSummaryRecomputeCoalescer", () => {
 describe("salesSummaryWebhookQueue のまとめ方", () => {
   const src = readFileSync(join(here, "salesSummaryWebhookQueue.server.ts"), "utf8");
 
-  it("返金計上店の書き込みと自動の反映は、数え直しを飛ばすかどうかより前に毎回行う", () => {
-    const adjustAt = src.indexOf("await runOrderAutoAdjustmentsFromWebhook(");
-    const syncAt = src.indexOf("await syncRefundAggregationForQueuedWebhook(");
-    const summaryAt = src.indexOf("await executeSalesSummaryOrderWebhookJob(");
-    const skipAt = src.indexOf("if (skipped)");
-    assert.ok(adjustAt > 0 && syncAt > adjustAt && summaryAt > syncAt && skipAt > summaryAt);
+  it("返金計上店の書き込みと自動の反映は、数え直しを飛ばすかどうかより前に行う", () => {
+    const slow = src.slice(src.indexOf("SALES_SUMMARY_WEBHOOK_QUEUE_NAME,\n    { pollingIntervalSeconds: 2"));
+    const runAt = slow.indexOf("await runOrderFastSync(");
+    const summaryAt = slow.indexOf("await executeSalesSummaryOrderWebhookJob(");
+    const skipAt = slow.indexOf("if (skipped)");
+    assert.ok(runAt > 0 && summaryAt > runAt && skipAt > summaryAt);
   });
 
   it("ジョブの積まれた時刻を読み、成功したときだけ覚える", () => {

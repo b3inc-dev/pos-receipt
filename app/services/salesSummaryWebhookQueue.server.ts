@@ -17,7 +17,42 @@ const recomputeCoalescer = new SalesSummaryRecomputeCoalescer();
 
 export const SALES_SUMMARY_WEBHOOK_QUEUE_NAME = "pos-receipt-sales-summary-orders-updated";
 
-type JobData = { shopDomain: string; payload: unknown };
+/**
+ * 注文ごとにすぐ要る処理（会計前・返金前の自動の反映と、返金計上店 gid の書き込み）だけのキュー。
+ * 売上サマリーの数え直し（重い・1 件ずつ）とは別に動かし、数え直しが詰まっても待たせない（2026-12-31）。
+ */
+export const ORDER_FAST_SYNC_QUEUE_NAME = "pos-receipt-order-fast-sync";
+
+/**
+ * fastSyncQueued: true のジョブは、自動の反映と gid を速いキューで済ませている。
+ * 無いジョブ（この直しより前に積まれたもの・速いキューに積めなかったもの）は、今までどおり数え直しのキューで行う。
+ */
+type JobData = { shopDomain: string; payload: unknown; fastSyncQueued?: boolean };
+type FastJobData = { shopDomain: string; payload: unknown };
+
+/** 会計前・返金前の自動の反映 → 返金計上店 gid の書き込み。どちらも失敗はログだけ */
+async function runOrderFastSync(
+  admin: Parameters<typeof syncRefundAggregationFromWebhookPayload>[0],
+  shopId: string,
+  shopDomain: string,
+  payload: unknown,
+  opts: { skipRefundAggregation?: boolean } = {},
+): Promise<void> {
+  try {
+    const { runOrderAutoAdjustmentsFromWebhook } = await import("./orderAutoAdjustments.server");
+    await runOrderAutoAdjustmentsFromWebhook(admin, shopId, shopDomain, payload);
+  } catch (e) {
+    console.warn(`[pg-boss] order auto adjustments failed shop=${shopDomain}`, e);
+  }
+  if (opts.skipRefundAggregation) return;
+  await syncRefundAggregationForQueuedWebhook(
+    syncRefundAggregationFromWebhookPayload,
+    admin,
+    shopId,
+    shopDomain,
+    payload,
+  );
+}
 
 let bossStartPromise: Promise<PgBoss | null> | null = null;
 
@@ -51,9 +86,42 @@ async function startBossAndWorker(): Promise<PgBoss | null> {
     /* キューが既にある */
   });
 
+  await boss.createQueue(ORDER_FAST_SYNC_QUEUE_NAME, {
+    retryLimit: 3,
+    retryDelay: 30,
+    retryBackoff: true,
+  }).catch(() => {
+    /* キューが既にある */
+  });
+
+  // 速いキュー: 数え直しのキューとは別のワーカーで、1 件ずつ処理する。
+  // 同じ注文の知らせが続けて来ても、商品券・返金の予約の自動の反映が重ならないよう並べない
+  // （1 件数秒なので、1 時間に千件以上進む見込み）。
+  await boss.work(
+    ORDER_FAST_SYNC_QUEUE_NAME,
+    { pollingIntervalSeconds: 1, batchSize: 1 },
+    async (jobs) => {
+      const { unauthenticated } = await import("../shopify.server");
+      for (const job of jobs) {
+        const { shopDomain, payload } = job.data as FastJobData;
+        const { admin } = await unauthenticated.admin(shopDomain);
+        const dbShop = await prisma.shop.findFirst({ where: { shopDomain } });
+        if (!dbShop) {
+          console.warn(`[pg-boss] order fast sync: unknown shop ${shopDomain}`);
+          continue;
+        }
+        const disabled = process.env.SALES_SUMMARY_WEBHOOK_REFRESH_DISABLED;
+        // 売上サマリーを止めているときは、今までどおり gid は書かない（自動の反映だけ）
+        await runOrderFastSync(admin, dbShop.id, shopDomain, payload, {
+          skipRefundAggregation: disabled === "1" || disabled === "true",
+        });
+      }
+    },
+  );
+
   await boss.work(
     SALES_SUMMARY_WEBHOOK_QUEUE_NAME,
-    { teamSize: 2, pollingIntervalSeconds: 2, includeMetadata: true },
+    { pollingIntervalSeconds: 2, includeMetadata: true },
     async (jobs) => {
       const { unauthenticated } = await import("../shopify.server");
       for (const job of jobs) {
@@ -65,27 +133,19 @@ async function startBossAndWorker(): Promise<PgBoss | null> {
             console.warn(`[pg-boss] sales-summary: unknown shop ${shopDomain}`);
             continue;
           }
-          // 会計前の商品券・返金の予約の自動の調整（失敗はログだけ。docs/VOUCHER_CART_ENTRY.md）
-          try {
-            const { runOrderAutoAdjustmentsFromWebhook } = await import("./orderAutoAdjustments.server");
-            await runOrderAutoAdjustmentsFromWebhook(admin, dbShop.id, shopDomain, payload);
-          } catch (e) {
-            console.warn(`[pg-boss] order auto adjustments failed shop=${shopDomain}`, e);
+          const disabled = process.env.SALES_SUMMARY_WEBHOOK_REFRESH_DISABLED;
+          const summaryDisabled = disabled === "1" || disabled === "true";
+
+          // 速いキューに積めなかったジョブ（この直しより前に積まれたものを含む）だけ、ここで
+          // 会計前の商品券・返金の予約の自動の調整と、返金計上店（pos.refund_aggregation_location_gid）の書き込みを行う。
+          // 売上サマリーの再計算より先に行い、再計算が失敗・再試行になっても書かれるようにする。失敗はログのみ。
+          if (!(job.data as JobData).fastSyncQueued) {
+            await runOrderFastSync(admin, dbShop.id, shopDomain, payload, {
+              skipRefundAggregation: summaryDisabled,
+            });
           }
 
-          const disabled = process.env.SALES_SUMMARY_WEBHOOK_REFRESH_DISABLED;
-          if (disabled === "1" || disabled === "true") continue;
-
-          // 同期経路と同じく返金計上店（pos.refund_aggregation_location_gid）を書く。
-          // 売上サマリーの再計算より先に行い、再計算が失敗・再試行になっても書かれるようにする。
-          // 失敗はログのみ（ジョブは失敗にしない）。
-          await syncRefundAggregationForQueuedWebhook(
-            syncRefundAggregationFromWebhookPayload,
-            admin,
-            dbShop.id,
-            shopDomain,
-            payload,
-          );
+          if (summaryDisabled) continue;
 
           // 積まれたあとに同じ日の数え直しが始まって成功していれば、その日は飛ばす
           const enqueuedAt = job.createdOn instanceof Date ? job.createdOn : null;
@@ -169,7 +229,17 @@ export async function enqueueSalesSummaryOrdersUpdatedJob(
   const boss = await ensureSalesSummaryWebhookWorker();
   if (!boss) return false;
 
-  const data: JobData = { shopDomain, payload };
+  // 先に速いキューへ積む（会計前・返金前の自動の反映と gid は、数え直しの順番待ちに並ばせない）
+  let fastSyncQueued = false;
+  try {
+    const fastData: FastJobData = { shopDomain, payload };
+    const id = await boss.send(ORDER_FAST_SYNC_QUEUE_NAME, fastData, { retryLimit: 3, retryBackoff: true });
+    fastSyncQueued = Boolean(id);
+  } catch (e) {
+    console.warn(`[pg-boss] order fast sync enqueue failed shop=${shopDomain}`, e);
+  }
+
+  const data: JobData = { shopDomain, payload, fastSyncQueued };
   const opts = { retryLimit: 5, retryBackoff: true };
 
   const debounceSec = Number(process.env.SALES_SUMMARY_WEBHOOK_DEBOUNCE_SECONDS);
