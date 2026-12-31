@@ -8,6 +8,9 @@
  * - Shopify の開発ストア（shop.plan.partnerDevelopment）
  */
 
+import { createTranslator } from "./i18n";
+import { homePlanLabelKey } from "./homePlanLabel";
+
 export type PlanCode = "lite" | "pro" | "unlimited" | "standard"; // standard は後方互換のため残す（Lite 相当）
 
 // ── フィーチャーキー定義 ────────────────────────────────────────────────────
@@ -69,14 +72,8 @@ export async function getFullAccess(
 // ── プラン表示名 ────────────────────────────────────────────────────────────
 
 export function planLabel(planCode: string | null): string {
-  if (isInhouseMode()) return "自社用（無制限）";
-  switch (planCode) {
-    case "pro":       return "Proプラン";
-    case "unlimited": return "アンリミテッド";
-    case "lite":
-    case "standard":  return "Liteプラン"; // standard は旧名称・Lite 相当
-    default:          return "Liteプラン";
-  }
+  // プランの名前は辞書に 1 か所だけ置く（ホームの homePlanLabelKey と同じ決め方。#195 見直し P3）
+  return createTranslator("ja")(homePlanLabelKey({ fullAccess: false, inhouse: isInhouseMode(), planCode }));
 }
 
 // ── フィーチャーアクセスチェック ─────────────────────────────────────────────

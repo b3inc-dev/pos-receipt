@@ -16,5 +16,67 @@
     "salesSummary": "売上サマリー",
     "budget": "予算",
     "system": "システム"
+  },
+  "home": {
+    "plan": {
+      "heading": "現在のプラン",
+      "inhouse": "自社用（無制限）",
+      "full": "全機能利用可能",
+      "pro": "Proプラン",
+      "unlimited": "アンリミテッド",
+      "lite": "Liteプラン",
+      "badgeInhouse": "自社用",
+      "badgePublic": "公開用",
+      "posHint": "精算・特殊返金・領収書などは POS アプリのタイルから利用できます。",
+      "upgradeHint": "プロプランにアップグレードすると売上サマリー・予算管理・入店数報告が利用できます。",
+      "upgrade": "プロプランにアップグレード",
+      "allFeatures": "全機能が利用可能です。"
+    },
+    "settlement": {
+      "title": "精算・点検",
+      "description": "日付、ロケーション、金額を履歴で比較します。",
+      "history": "精算履歴を開く",
+      "adjustments": "調整履歴"
+    },
+    "receipts": {
+      "title": "レシート",
+      "description": "販売・ギフト・領収書・精算／点検の基本設定とデザインを編集します。",
+      "design": "レシートのデザインを開く",
+      "printer": "プリンター・印字設定",
+      "history": "領収書履歴"
+    },
+    "salesSummary": {
+      "title": "売上サマリー",
+      "description": "日次・月次の売上実績を確認します。",
+      "open": "売上サマリーを開く",
+      "settings": "サマリー設定",
+      "channels": "チャネル管理"
+    },
+    "budget": {
+      "title": "予算",
+      "description": "店舗・販売チャネルの予算を登録・編集します。",
+      "store": "店舗予算",
+      "channel": "チャネル予算",
+      "settings": "予算設定"
+    },
+    "stores": {
+      "title": "店舗一覧",
+      "description": "店舗ごとの機能・表示名・並び順を設定します。",
+      "open": "設定を開く",
+      "planDetail": "プラン詳細",
+      "toPro": "プロプランへ"
+    },
+    "diagnostics": {
+      "title": "システム診断",
+      "description": "接続中のショップ情報、直近のアクティビティ、必須環境変数の設定状態を確認します。",
+      "open": "診断ページを開く"
+    },
+    "privacy": {
+      "title": "プライバシー",
+      "descriptionSet": "プライバシーポリシーを確認できます。",
+      "descriptionUnset": "プライバシーポリシー URL が未設定です。一般設定で設定してください。",
+      "open": "プライバシーポリシーを開く",
+      "openGeneral": "一般設定を開く"
+    }
   }
 }

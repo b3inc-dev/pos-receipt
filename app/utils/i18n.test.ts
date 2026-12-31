@@ -10,6 +10,7 @@ import {
 } from "./i18n";
 import ja from "../i18n/ja.json";
 import { ADMIN_NAV_ITEMS } from "./adminNav";
+import { homePlanLabelKey } from "./homePlanLabel";
 
 describe("resolveLocale（スタッフの言語）", () => {
   it("ja / ja-JP は日本語、en / en-US は英語", () => {
@@ -68,6 +69,68 @@ describe("辞書", () => {
         budget: "予算",
         system: "システム",
       },
+      home: {
+        plan: {
+          heading: "現在のプラン",
+          inhouse: "自社用（無制限）",
+          full: "全機能利用可能",
+          pro: "Proプラン",
+          unlimited: "アンリミテッド",
+          lite: "Liteプラン",
+          badgeInhouse: "自社用",
+          badgePublic: "公開用",
+          posHint: "精算・特殊返金・領収書などは POS アプリのタイルから利用できます。",
+          upgradeHint: "プロプランにアップグレードすると売上サマリー・予算管理・入店数報告が利用できます。",
+          upgrade: "プロプランにアップグレード",
+          allFeatures: "全機能が利用可能です。",
+        },
+        settlement: {
+          title: "精算・点検",
+          description: "日付、ロケーション、金額を履歴で比較します。",
+          history: "精算履歴を開く",
+          adjustments: "調整履歴",
+        },
+        receipts: {
+          title: "レシート",
+          description: "販売・ギフト・領収書・精算／点検の基本設定とデザインを編集します。",
+          design: "レシートのデザインを開く",
+          printer: "プリンター・印字設定",
+          history: "領収書履歴",
+        },
+        salesSummary: {
+          title: "売上サマリー",
+          description: "日次・月次の売上実績を確認します。",
+          open: "売上サマリーを開く",
+          settings: "サマリー設定",
+          channels: "チャネル管理",
+        },
+        budget: {
+          title: "予算",
+          description: "店舗・販売チャネルの予算を登録・編集します。",
+          store: "店舗予算",
+          channel: "チャネル予算",
+          settings: "予算設定",
+        },
+        stores: {
+          title: "店舗一覧",
+          description: "店舗ごとの機能・表示名・並び順を設定します。",
+          open: "設定を開く",
+          planDetail: "プラン詳細",
+          toPro: "プロプランへ",
+        },
+        diagnostics: {
+          title: "システム診断",
+          description: "接続中のショップ情報、直近のアクティビティ、必須環境変数の設定状態を確認します。",
+          open: "診断ページを開く",
+        },
+        privacy: {
+          title: "プライバシー",
+          descriptionSet: "プライバシーポリシーを確認できます。",
+          descriptionUnset: "プライバシーポリシー URL が未設定です。一般設定で設定してください。",
+          open: "プライバシーポリシーを開く",
+          openGeneral: "一般設定を開く",
+        },
+      },
     });
   });
 });
@@ -108,5 +171,47 @@ describe("メニュー（言葉の切り替え ②）", () => {
   it("英語のメニューはキーのまま出ない", () => {
     const t = createTranslator("en");
     for (const i of ADMIN_NAV_ITEMS) assert.notEqual(t(i.labelKey), i.labelKey);
+  });
+});
+
+describe("ホームの「現在のプラン」（言葉の切り替え ②）", () => {
+  const tja = createTranslator("ja");
+  const label = (fullAccess: boolean, inhouse: boolean, planCode: string | null) =>
+    tja(homePlanLabelKey({ fullAccess, inhouse, planCode }));
+  it("移す前と同じ日本語になる", () => {
+    assert.equal(label(true, true, null), "自社用（無制限）");
+    assert.equal(label(true, false, "lite"), "全機能利用可能");
+    assert.equal(label(false, true, "pro"), "自社用（無制限）");
+    assert.equal(label(false, false, "pro"), "Proプラン");
+    assert.equal(label(false, false, "unlimited"), "アンリミテッド");
+    assert.equal(label(false, false, "lite"), "Liteプラン");
+    assert.equal(label(false, false, "standard"), "Liteプラン");
+    assert.equal(label(false, false, null), "Liteプラン");
+  });
+  it("英語でもキーのまま出ない", () => {
+    const ten = createTranslator("en");
+    for (const k of ["home.plan.inhouse", "home.plan.full", "home.plan.pro", "home.plan.unlimited", "home.plan.lite"]) {
+      assert.notEqual(ten(k), k);
+    }
+  });
+});
+
+describe("planLabel もホームと同じ辞書の名前を使う（#195 見直し P3）", () => {
+  it("移す前と同じ日本語", async () => {
+    const { planLabel } = await import("./planFeatures.server");
+    const saved = process.env.APP_DISTRIBUTION;
+    try {
+      delete process.env.APP_DISTRIBUTION;
+      assert.equal(planLabel("pro"), "Proプラン");
+      assert.equal(planLabel("unlimited"), "アンリミテッド");
+      assert.equal(planLabel("lite"), "Liteプラン");
+      assert.equal(planLabel("standard"), "Liteプラン");
+      assert.equal(planLabel(null), "Liteプラン");
+      process.env.APP_DISTRIBUTION = "inhouse";
+      assert.equal(planLabel("pro"), "自社用（無制限）");
+    } finally {
+      if (saved === undefined) delete process.env.APP_DISTRIBUTION;
+      else process.env.APP_DISTRIBUTION = saved;
+    }
   });
 });
