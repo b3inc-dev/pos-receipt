@@ -10,6 +10,10 @@ import { syncRefundAggregationForQueuedWebhook } from "./refundAggregationWebhoo
 import PgBoss from "pg-boss";
 import { executeSalesSummaryOrderWebhookJob } from "./salesSummaryWebhookRefresh.server";
 import { backgroundRefreshNeedsRetry } from "./salesSummaryBackgroundSlice.server";
+import { SalesSummaryRecomputeCoalescer } from "./salesSummaryRecomputeCoalescer";
+
+/** 同じ店・同じ日の数え直しをまとめる（プロセスに 1 つ） */
+const recomputeCoalescer = new SalesSummaryRecomputeCoalescer();
 
 export const SALES_SUMMARY_WEBHOOK_QUEUE_NAME = "pos-receipt-sales-summary-orders-updated";
 
@@ -49,7 +53,7 @@ async function startBossAndWorker(): Promise<PgBoss | null> {
 
   await boss.work(
     SALES_SUMMARY_WEBHOOK_QUEUE_NAME,
-    { teamSize: 2, pollingIntervalSeconds: 2 },
+    { teamSize: 2, pollingIntervalSeconds: 2, includeMetadata: true },
     async (jobs) => {
       const { unauthenticated } = await import("../shopify.server");
       for (const job of jobs) {
@@ -83,11 +87,24 @@ async function startBossAndWorker(): Promise<PgBoss | null> {
             payload,
           );
 
-          const { targetDates, errors } = await executeSalesSummaryOrderWebhookJob(
+          // 積まれたあとに同じ日の数え直しが始まって成功していれば、その日は飛ばす
+          const enqueuedAt = job.createdOn instanceof Date ? job.createdOn : null;
+          const startedAt = new Date();
+          const { targetDates, errors, skipped } = await executeSalesSummaryOrderWebhookJob(
             admin,
             dbShop.id,
             payload,
+            {
+              filterDates: (dates) =>
+                recomputeCoalescer.datesNeedingRecompute(dbShop.id, dates, enqueuedAt),
+            },
           );
+          if (skipped) {
+            console.log(
+              `[pg-boss] sales-summary skipped (already recounted) shop=${shopDomain}`,
+            );
+            continue;
+          }
           if (backgroundRefreshNeedsRetry(errors)) {
             console.warn(
               `[pg-boss] sales-summary partial shop=${shopDomain} dates=${targetDates.join(",")}`,
@@ -95,6 +112,7 @@ async function startBossAndWorker(): Promise<PgBoss | null> {
             );
             throw new Error("sales-summary background incomplete");
           } else {
+            recomputeCoalescer.markRecomputed(dbShop.id, targetDates, startedAt);
             console.log(
               `[pg-boss] sales-summary ok shop=${shopDomain} dates=${targetDates.join(",")}`,
             );

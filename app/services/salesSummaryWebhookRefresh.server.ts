@@ -144,14 +144,27 @@ export async function refreshSalesSummaryCachesForTargetDates(
 /**
  * キューワーカー・同期 Webhook 共通: 日次キャッシュ再計算＋月次ロールアップ。
  */
+export type SalesSummaryOrderWebhookJobOptions = {
+  /**
+   * 数え直す日を絞る（キューのまとめ用）。渡した関数が返した日だけ数え直す。
+   * 1 日も残らなければ数え直しも期間の集計も行わず、skipped: true を返す。
+   */
+  filterDates?: (dates: string[]) => string[];
+};
+
 export async function executeSalesSummaryOrderWebhookJob(
   admin: WebhookRefreshAdmin,
   shopId: string,
   payload: unknown,
-): Promise<{ targetDates: string[]; errors: string[] }> {
+  options: SalesSummaryOrderWebhookJobOptions = {},
+): Promise<{ targetDates: string[]; errors: string[]; skipped?: boolean }> {
   const tz = await getShopTimezoneForDaily(admin, shopId);
   const lookback = parseLookbackDays();
-  const targetDates = collectOrderRelatedCalendarDates(payload, tz, lookback);
+  const allDates = collectOrderRelatedCalendarDates(payload, tz, lookback);
+  const targetDates = options.filterDates ? options.filterDates(allDates) : allDates;
+  if (targetDates.length === 0) {
+    return { targetDates, errors: [], skipped: true };
+  }
   const { errors } = await refreshSalesSummaryCachesForTargetDates(admin, shopId, targetDates);
 
   const shopToday = getCalendarDateStringInTimeZone(new Date(), tz);
