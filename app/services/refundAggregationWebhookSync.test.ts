@@ -63,16 +63,31 @@ describe("salesSummaryWebhookQueue のワーカー", () => {
     );
     assert.match(
       src,
-      /syncRefundAggregationForQueuedWebhook\(\s*syncRefundAggregationFromWebhookPayload,\s*admin,\s*dbShop\.id,\s*shopDomain,\s*payload,\s*\)/,
+      /syncRefundAggregationForQueuedWebhook\(\s*syncRefundAggregationFromWebhookPayload,\s*admin,\s*shopId,\s*shopDomain,\s*payload,\s*\)/,
     );
   });
 
-  it("売上サマリーの再計算より先に書く（再計算の失敗・再試行で書き漏れないように）", () => {
-    const syncAt = src.indexOf("await syncRefundAggregationForQueuedWebhook(");
-    const summaryAt = src.indexOf("await executeSalesSummaryOrderWebhookJob(");
-    const disabledAt = src.indexOf('if (disabled === "1" || disabled === "true") continue;');
-    assert.ok(syncAt > 0 && summaryAt > 0 && disabledAt > 0);
-    assert.ok(disabledAt < syncAt, "再計算 OFF のときは同期経路と同じく書かない");
-    assert.ok(syncAt < summaryAt);
+  it("自動の反映 → gid の順に行い、再計算 OFF のときは gid を書かない", () => {
+    const fn = src.slice(src.indexOf("async function runOrderFastSync("));
+    const adjustAt = fn.indexOf("await runOrderAutoAdjustmentsFromWebhook(");
+    const skipAt = fn.indexOf("if (opts.skipRefundAggregation) return;");
+    const syncAt = fn.indexOf("await syncRefundAggregationForQueuedWebhook(");
+    assert.ok(adjustAt > 0 && skipAt > adjustAt && syncAt > skipAt);
+  });
+
+  it("速いキューは、数え直しのキューとは別のワーカーで gid を書く", () => {
+    const fastWorkAt = src.indexOf("ORDER_FAST_SYNC_QUEUE_NAME,\n    { pollingIntervalSeconds: 1");
+    const slowWorkAt = src.indexOf("SALES_SUMMARY_WEBHOOK_QUEUE_NAME,\n    { pollingIntervalSeconds: 2");
+    assert.ok(fastWorkAt > 0 && slowWorkAt > fastWorkAt);
+    const fastBody = src.slice(fastWorkAt, slowWorkAt);
+    assert.match(fastBody, /await runOrderFastSync\(/);
+  });
+
+  it("数え直しのキューでは、速いキューに回せなかったジョブだけ gid を書き、再計算より先に行う", () => {
+    const slow = src.slice(src.indexOf("SALES_SUMMARY_WEBHOOK_QUEUE_NAME,\n    { pollingIntervalSeconds: 2"));
+    const convertAt = slow.indexOf("if (await sendFastSyncJob(");
+    const runAt = slow.indexOf("await runOrderFastSync(");
+    const summaryAt = slow.indexOf("await executeSalesSummaryOrderWebhookJob(");
+    assert.ok(convertAt > 0 && runAt > convertAt && summaryAt > runAt);
   });
 });
