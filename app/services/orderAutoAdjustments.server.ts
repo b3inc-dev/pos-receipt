@@ -7,6 +7,7 @@
  */
 import { applyRefundReservationsForOrder, hasPendingReservation } from "./refundReservation.server";
 import { registerVoucherFromCartEntry, webhookPayloadHasVoucherCartFace } from "./voucherCartEntry.server";
+import { syncReceiptExtrasFromWebhook } from "./standardReceiptExtras.server";
 
 type AdminClient = {
   graphql: (query: string, opts?: object) => Promise<{ json: () => Promise<unknown> }>;
@@ -48,5 +49,15 @@ export async function runOrderAutoAdjustmentsFromWebhook(
     }
   } catch (e) {
     console.warn(`[order-auto-adjust] refund reservation failed shop=${shopDomain}`, e);
+  }
+
+  // 標準のレシートの「発送予定日」「スタッフ一覧」: POS の注文で、店の設定がオンのときだけ。会計のときに書けなかった分の拾い直しと、返金が付いたときに消す
+  try {
+    const r = await syncReceiptExtrasFromWebhook(admin, shopId, payload);
+    if (r.status === "ok" && r.changed) {
+      console.log(`[order-auto-adjust] receipt extras written order=${orderId.replace(/\D/g, "")} shop=${shopDomain}`);
+    }
+  } catch (e) {
+    console.warn(`[order-auto-adjust] receipt extras failed shop=${shopDomain}`, e);
   }
 }

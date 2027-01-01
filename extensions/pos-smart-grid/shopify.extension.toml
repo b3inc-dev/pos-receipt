@@ -63,6 +63,12 @@ target = "pos.purchase.post.action.menu-item.render"
 module = "./src/VoucherModal.jsx"
 target = "pos.purchase.post.action.render"
 
+# POS の裏で動く（画面なし）: 販売の会計が終わったら、標準のレシートに出す「発送予定日」「スタッフ一覧」を注文に書くよう知らせる。
+# 店の設定「標準のレシートに足す文」がオフ（既定）なら何もしない（docs/STANDARD_RECEIPT_EXTRAS.md）
+[[extensions.targeting]]
+module = "./src/ReceiptExtrasBackground.js"
+target = "pos.app.ready.data"
+
 # ============================================================
 # 精算タイル（Phase 5 実装済み）
 # TODO: `shopify app generate extension` を実行して UID を取得後、
