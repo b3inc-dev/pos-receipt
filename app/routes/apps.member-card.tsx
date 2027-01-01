@@ -473,6 +473,42 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
     } catch (e) {}
   }
 
+  // 期限切れの ID トークンを持ったまま開いたとき（LINE の履歴から戻ったときなど）、
+  // 再読み込みしても同じ古いトークンが出て「期限切れ」がくり返す（2026-12-29 夜・同じ人から 10 回）。
+  // 1 回だけ LINE からログアウトしてログインし直し、新しいトークンを取らせる。5 分以内の 2 回目はしない（くり返さない）。
+  var RELOGIN_KEY = 'mc_relogin_at';
+  var RELOGIN_WINDOW_MS = 5 * 60 * 1000;
+  function idTokenExpired() {
+    try {
+      var decoded = liff.getDecodedIDToken();
+      return !!(decoded && decoded.exp && decoded.exp * 1000 <= Date.now() + 30 * 1000);
+    } catch (e) {
+      return false;
+    }
+  }
+  function reloginOnce() {
+    try {
+      var last = Number(window.sessionStorage.getItem(RELOGIN_KEY) || 0);
+      if (last && Date.now() - last >= 0 && Date.now() - last < RELOGIN_WINDOW_MS) return false;
+      window.sessionStorage.setItem(RELOGIN_KEY, String(Date.now()));
+    } catch (e) {
+      // 印を残せないときは、くり返しを防げないのでログインし直さない
+      return false;
+    }
+    try { liff.logout(); } catch (e) {}
+    stripLineParams();
+    if (typeof liff.isInClient === 'function' && liff.isInClient()) {
+      // LINE の中では、開き直すと初期化のときにログインし直す
+      location.replace(location.pathname + location.search);
+    } else {
+      liff.login();
+    }
+    return true;
+  }
+  function clearRelogin() {
+    try { window.sessionStorage.removeItem(RELOGIN_KEY); } catch (e) {}
+  }
+
   function run() {
     if (!liff.isLoggedIn()) {
       // ログインの前に、残った値を URL から消す（LINE が新しい値を足して 2 組になるのを防ぐ）。
@@ -482,6 +518,7 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
       return;
     }
     stripLineParams();
+    if (idTokenExpired() && reloginOnce()) return;
     var tokenPromise = liff.getIDToken();
     if (tokenPromise && typeof tokenPromise.then === 'function') {
       tokenPromise.then(sendTokenToApi).catch(function() { showError(messages.ID_TOKEN_FAILED); });
@@ -501,6 +538,7 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
       body: JSON.stringify({ idToken: idToken, shop: SHOP })
     }).then(function(res) { return res.json(); }).then(function(data) {
       if (data.ok && data.memberId) {
+        clearRelogin();
         showMember({
           memberId: data.memberId,
           rankName: data.rankName,
@@ -509,6 +547,7 @@ function buildHtml(liffId: string, apiBase: string, shop: string): string {
           expiringPoints: data.expiringPoints
         });
       } else {
+        if (data.message === 'ID_TOKEN_EXPIRED' && reloginOnce()) return;
         showError(messages[data.message] || messages.SYSTEM_ERROR);
       }
     }).catch(function() {
