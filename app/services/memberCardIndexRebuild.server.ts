@@ -16,6 +16,11 @@ import {
   type MemberCardIndexRebuildRun,
 } from "../utils/memberCardIndexRun";
 
+/** 自社用か（planFeatures.server の isInhouseMode と同じ。DB を読み込まないようここで見る） */
+function isInhouse(): boolean {
+  return (process.env.APP_DISTRIBUTION ?? "").trim().toLowerCase() === "inhouse";
+}
+
 export const MEMBER_CARD_INDEX_REBUILD_QUEUE = "member-card-index-rebuild";
 /** 毎日 4:00（Asia/Tokyo） */
 export const MEMBER_CARD_INDEX_REBUILD_CRON = "0 4 * * *";
@@ -100,7 +105,8 @@ const scheduler = createCiaraSyncScheduler({
   tag: "member-card-index-rebuild",
   queue: MEMBER_CARD_INDEX_REBUILD_QUEUE,
   cron: MEMBER_CARD_INDEX_REBUILD_CRON,
-  ready: () => Boolean(process.env.DATABASE_URL?.trim()) && memberCardIndexPersistEnabled(),
+  // 会員証は自社用だけ。公開用では 4:00 の仕組みを立てない（#199 見直し P3③）
+  ready: () => Boolean(process.env.DATABASE_URL?.trim()) && memberCardIndexPersistEnabled() && isInhouse(),
   work: () => runMemberCardIndexRebuild({ trigger: "nightly" }),
   // 全件を見るのに 30 分〜2 時間ほどかかる（12/27 は 28 分、1/1 の朝は精算を待って 2 時間）。pg-boss の既定（15 分）で打ち切られないよう長めにする
   queueOptions: { expireInSeconds: 3 * 60 * 60 },
@@ -110,7 +116,7 @@ let startupWarm: ReturnType<typeof setTimeout> | null = null;
 
 /** 夜中の作り直しを始め、DB に表が無い店の表を作り始める（サーバーが動き出したとき） */
 export function ensureMemberCardIndexRebuildScheduler() {
-  if (memberCardIndexPersistEnabled() && process.env.DATABASE_URL?.trim() && !startupWarm) {
+  if (memberCardIndexPersistEnabled() && isInhouse() && process.env.DATABASE_URL?.trim() && !startupWarm) {
     startupWarm = setTimeout(() => {
       void runMemberCardIndexRebuild({ trigger: "startup", onlyMissing: true }).catch((e) =>
         console.error("[ALERT] [member-card-index-rebuild] startup failed", e)

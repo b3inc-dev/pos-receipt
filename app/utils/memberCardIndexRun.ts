@@ -20,10 +20,10 @@ export function memberCardConfigured(env: Record<string, string | undefined> = p
   );
 }
 
-/** 作り直しの結果のうち、うまくいかなかったもの（作れた・前の表を残した・定義が無いので見ないと決めた、以外。定義を読めなかった unknown は失敗） */
+/** 作り直しの結果のうち、うまくいかなかったもの（作れた・前の表を残した・定義が無いので見ないと決めた、以外。定義を読めなかった unknown・DB に残せなかった not saved は失敗） */
 export function failedRebuildOutcomes(results: Array<{ field: string; outcome: string }>): Array<{ field: string; outcome: string }> {
   const ok = (outcome: string) =>
-    outcome.startsWith("built ") ||
+    (outcome.startsWith("built ") && !outcome.includes("(not saved")) ||
     outcome.startsWith("kept previous ") ||
     (outcome.startsWith("skipped (") && outcome !== "skipped (unknown)");
   return results.filter((r) => !ok(r.outcome));

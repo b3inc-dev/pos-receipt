@@ -14,6 +14,7 @@ import {
   type LineIndexStore,
 } from "../lib/customer.server";
 import type { LineIdField } from "./memberCardLineFields";
+import { failedRebuildOutcomes } from "./memberCardIndexRun";
 
 const LEGACY: LineIdField[] = [{ namespace: "socialplus", key: "line" }];
 const SHOP = "test-shop.myshopify.com";
@@ -429,6 +430,43 @@ describe("会員証の表を DB に残す（T さんの決定 2026-12-29・案 B
     assert.equal(scans(), 4, "もう一度全件（2 ページ）");
     await flush();
     assert.equal(saved.length, 2);
+  });
+
+  it("夜中の作り直しで DB に残せなかったら「built N ids (not saved: …)」で返し、失敗として数える（#199 見直し P2）", async () => {
+    const { admin } = fakeAdmin([[customer(1, "Uaaa"), customer(2, "Ubbb")]]);
+    const store: LineIndexStore = {
+      load: async () => null,
+      save: async () => {
+        throw new Error("Transaction already closed");
+      },
+    };
+    const results = await rebuildMemberCardLineIndex(admin, { shop: SHOP, indexStore: store, fields: LEGACY });
+    assert.deepEqual(results, [{ field: "socialplus.line", outcome: "built 2 ids (not saved: Transaction already closed)" }]);
+    assert.equal(failedRebuildOutcomes(results).length, 1);
+  });
+
+  it("前の表が無いのに全件が 0 件なら、残さずに失敗として数える（#199 見直し P2）", async () => {
+    const { admin } = fakeAdmin([[]]);
+    const { store, saved } = fakeStore();
+    const results = await rebuildMemberCardLineIndex(admin, { shop: SHOP, indexStore: store, fields: LEGACY });
+    assert.deepEqual(results, [{ field: "socialplus.line", outcome: "built 0 ids (not saved: empty)" }]);
+    assert.equal(failedRebuildOutcomes(results).length, 1);
+    assert.equal(saved.length, 0);
+  });
+
+  it("問い合わせが始めた全件の作りかけがあれば、作り直しはそれに相乗りする（全件読みを 2 回重ねない。#199 見直し P3①）", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { admin, scans } = fakeAdmin([[customer(1, "Uaaa")]], { scanGate: gate });
+    const { store } = fakeStore();
+    const lookup = getMemberIdByLineId(admin, "Uaaa", { ...base, indexStore: store });
+    await flush();
+    const rebuild = rebuildMemberCardLineIndex(admin, { shop: SHOP, indexStore: store, fields: LEGACY });
+    release();
+    const [r, results] = await Promise.all([lookup, rebuild]);
+    assert.equal(r.ok && r.memberId, "M1");
+    assert.deepEqual(results, [{ field: "socialplus.line", outcome: "built 1 ids" }]);
+    assert.equal(scans(), 1);
   });
 
   it("customers/redact: メモリの表からその顧客を外す", async () => {

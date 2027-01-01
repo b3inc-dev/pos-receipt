@@ -210,12 +210,18 @@ const lineIndexBuilds = new Map<string, Promise<IndexOutcome>>();
 const lineIndexLoads = new Map<string, Promise<void>>();
 /** DB に最後に残した時刻（読み足しのたびに数 MB を書かないよう、読み足しは 30 分に 1 回まで残す） */
 const lineIndexSavedAt = new Map<string, number>();
+/** 表を DB に残した結果（キーごとに最後の 1 回）。null はうまくいった、文は失敗の訳。夜中の作り直しが待って数える */
+const lineIndexSaveResults = new Map<string, Promise<string | null>>();
+/** 作りかけが全件の表づくりか（読み足しでないか）。夜中・起動したときの作り直しが、全件の作りかけに相乗りできるように */
+const lineIndexBuildFull = new Map<string, boolean>();
 export const MEMBER_CARD_INCREMENTAL_SAVE_MS = 30 * 60 * 1000;
 
 /** 試験用: 表と作りかけの記録を消す。 */
 export function resetMemberCardLineIndex(): void {
   lineIndexCache.clear();
   lineIndexBuilds.clear();
+  lineIndexBuildFull.clear();
+  lineIndexSaveResults.clear();
   lineIndexLoads.clear();
   lineIndexSavedAt.clear();
   redactedCustomers.clear();
@@ -525,14 +531,23 @@ export async function getMemberIdByLineId(
     if (full && index.map.size === 0) {
       // エラー無しで 0 件だった全件の表で、DB の表を消さない（#199 見直し P3）
       console.warn("[member-card] Full index has 0 ids. Not saving to DB:", fieldLabel(field));
+      lineIndexSaveResults.set(key, Promise.resolve("empty"));
       return;
     }
     const last = lineIndexSavedAt.get(key);
     if (!full && last !== undefined && now() - last < MEMBER_CARD_INCREMENTAL_SAVE_MS) return;
     lineIndexSavedAt.set(key, now());
-    store.save(options.shop, fieldLabel(field), index).catch((err) => {
-      console.warn("[member-card] Could not save index to DB:", fieldLabel(field), err instanceof Error ? err.message : err);
-    });
+    lineIndexSaveResults.set(
+      key,
+      store.save(options.shop, fieldLabel(field), index).then(
+        () => null,
+        (err) => {
+          const reason = err instanceof Error ? err.message : String(err);
+          console.warn("[member-card] Could not save index to DB:", fieldLabel(field), reason);
+          return reason;
+        }
+      )
+    );
   };
 
   /**
@@ -556,6 +571,8 @@ export async function getMemberIdByLineId(
 
     let build = lineIndexBuilds.get(key);
     if (build && forceFull) {
+      // 作りかけが全件の表づくりなら、それに相乗りして終える（起動した直後に問い合わせが来たとき、全件読みを 2 回重ねない。#199 見直し P3①）
+      if (lineIndexBuildFull.get(key)) return build;
       // 夜中の作り直し: 作りかけ（読み足し）が終わるのを待ってから、全件を見る
       await build.catch(() => undefined);
       build = lineIndexBuilds.get(key);
@@ -584,9 +601,13 @@ export async function getMemberIdByLineId(
         })
         .catch((): IndexOutcome => "failed")
         .finally(() => {
-          if (lineIndexBuilds.get(key) === build) lineIndexBuilds.delete(key);
+          if (lineIndexBuilds.get(key) === build) {
+            lineIndexBuilds.delete(key);
+            lineIndexBuildFull.delete(key);
+          }
         });
       lineIndexBuilds.set(key, build);
+      lineIndexBuildFull.set(key, !incremental);
     } else {
       console.info("[member-card] Tag miss. Joining index build:", fieldLabel(field));
     }
@@ -619,15 +640,21 @@ export async function getMemberIdByLineId(
             continue;
           }
         }
-        const before = lineIndexCache.get(lineIndexKey(options.shop, field));
+        const key = lineIndexKey(options.shop, field);
+        const before = lineIndexCache.get(key);
+        lineIndexSaveResults.delete(key);
         const outcome = await fieldIndexFor(field, fieldIndex, undefined, true);
+        // DB に残せたかまで待つ。残せなければ失敗として返す（次の出し直しで古い行を使い、昼に全件読みになるのを知らせる。#199 見直し P2）
+        const notSaved = typeof outcome === "object" && outcome !== before ? await (lineIndexSaveResults.get(key) ?? null) : null;
         options.rebuildOnly(
           fieldLabel(field),
           typeof outcome !== "object"
             ? outcome
             : outcome === before
               ? `kept previous ${outcome.map.size} ids (full scan returned 0)`
-              : `built ${outcome.map.size} ids`
+              : notSaved
+                ? `built ${outcome.map.size} ids (not saved: ${notSaved})`
+                : `built ${outcome.map.size} ids`
         );
         if (outcome === "failed" || outcome === "throttled") break;
       }
