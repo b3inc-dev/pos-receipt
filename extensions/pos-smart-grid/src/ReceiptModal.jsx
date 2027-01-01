@@ -103,11 +103,24 @@ function ReceiptModal() {
     setIsReissue(next);
   }, []);
 
-  // 取引詳細画面から起動した場合
+  // 取引詳細画面から起動した場合（行の onClick の目印、または注文詳細の画面が受け取る注文）
   useEffect(() => {
-    const preId = sessionStorage.getItem(STORAGE_KEY);
+    let preId = null;
+    try {
+      preId = sessionStorage.getItem(STORAGE_KEY);
+      if (preId) sessionStorage.removeItem(STORAGE_KEY);
+    } catch (_) {
+      /* sessionStorage が使えない端末 */
+    }
+    if (!preId) {
+      try {
+        const id = globalThis?.shopify?.order?.id;
+        if (id != null && id !== "") preId = String(id);
+      } catch (_) {
+        /* ホームのタイルには注文が無い */
+      }
+    }
     if (preId) {
-      sessionStorage.removeItem(STORAGE_KEY);
       setOrderEntryLoading(true);
       setBootstrapError("");
       getOrder(preId)
