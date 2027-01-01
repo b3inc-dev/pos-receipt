@@ -5,7 +5,7 @@
  * 「アップグレード」ボタン → action → Shopify 課金承認 URL へリダイレクト
  */
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { redirect, useLoaderData, useFetcher, useLocation, useNavigate } from "react-router";
+import { useLoaderData, useFetcher, useLocation, useNavigate } from "react-router";
 import {
   Page,
   Layout,
@@ -159,7 +159,7 @@ function trialText(total: number, left: number | null): string {
 // ── Action（サブスクリプション作成 → confirmationUrl へリダイレクト） ──────────
 
 export async function action({ request }: ActionFunctionArgs) {
-  const { admin, session } = await authenticate.admin(request);
+  const { admin, session, redirect: adminRedirect } = await authenticate.admin(request);
   await resolveShop(session.shop, admin);
 
   if (isInhouseMode()) {
@@ -230,8 +230,9 @@ export async function action({ request }: ActionFunctionArgs) {
   // プランは承認から戻ったとき（/app/plan/callback）に、有効な契約を確かめてから保存する。
   // ここで先に書くと、承認しなかったときも新しいプランのまま残る（#185 見直し P2）。
 
-  // Shopify の課金承認ページへリダイレクト
-  return redirect(confirmationUrl);
+  // Shopify の課金承認ページへ移る。承認のページは管理画面の枠の中では開けない（「接続を拒否」になる。
+  // POS Stock の審査で 1.2.2 で落ちた形）ので、枠の外（いちばん上の画面）で開く（App Store 申請の確認表）
+  return adminRedirect(confirmationUrl, { target: "_top" });
 }
 
 // ── Page Component ────────────────────────────────────────────────────────────
