@@ -121,7 +121,11 @@ type CustomersJson = {
   };
   errors?: Array<{ message?: string }>;
   extensions?: {
-    cost?: { throttleStatus?: { maximumAvailable: number; currentlyAvailable: number; restoreRate: number } };
+    cost?: {
+      requestedQueryCost?: number;
+      actualQueryCost?: number;
+      throttleStatus?: { maximumAvailable: number; currentlyAvailable: number; restoreRate: number };
+    };
   };
 };
 
@@ -432,7 +436,13 @@ export async function getMemberIdByLineId(
         const pageInfo = json.data?.customers?.pageInfo;
         if (pageCount === 0 && !base) {
           if (nodes.length === 0) console.warn("[member-card]", search, "returned 0 customers.");
-          else console.info("[member-card] Full scan first page:", search, nodes.length, "customers");
+          else
+            console.info(
+              "[member-card] Full scan first page:", search, nodes.length, "customers",
+              // 1 回の問い合わせの重さ（Shopify の上限は 1000。#199 の P1 で開発ストアの数字を取る）
+              `requestedQueryCost=${json.extensions?.cost?.requestedQueryCost ?? "?"}`,
+              `actualQueryCost=${json.extensions?.cost?.actualQueryCost ?? "?"}`
+            );
         }
         for (const node of nodes) {
           if (!node) continue;
