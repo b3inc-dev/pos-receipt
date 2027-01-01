@@ -4,6 +4,7 @@
  * 環境変数 MEMBER_CARD_LINE_ID_METAFIELDS で並べ替えられる）。照合・取得はサーバーのみで行う。
  */
 
+import { createHash } from "node:crypto";
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import { memberMetafieldValues, type MemberMetafieldNode } from "../utils/memberMetafields";
 import { lineFieldFilterState, markFieldNotFilterable } from "./memberCardFieldFilter.server";
@@ -120,7 +121,11 @@ type CustomersJson = {
   };
   errors?: Array<{ message?: string }>;
   extensions?: {
-    cost?: { throttleStatus?: { maximumAvailable: number; currentlyAvailable: number; restoreRate: number } };
+    cost?: {
+      requestedQueryCost?: number;
+      actualQueryCost?: number;
+      throttleStatus?: { maximumAvailable: number; currentlyAvailable: number; restoreRate: number };
+    };
   };
 };
 
@@ -150,6 +155,12 @@ function buildMemberResult(node: CustomerNode): GetMemberIdResult | GetMemberIdE
 export const MEMBER_CARD_INDEX_TTL_MS = 15 * 60 * 1000;
 /** 全件を見直す間隔。これより新しい表は、変わった人（updated_at）だけ読み足して使う。 */
 export const MEMBER_CARD_FULL_REBUILD_MS = 6 * 60 * 60 * 1000;
+/**
+ * 表を DB に残す店（indexStore を渡す route）は、全件の見直しを 24 時間に 1 回にする（夜中 4:00 の作り直しがあるので、
+ * 昼の 10:00・16:00・22:00 ごろに精算の時間帯で約 28 分の全件を読まない。#199 見直し P2）。
+ * 古い行は、表で見つけた人を読み直して今の LINE ID と合うか確かめるので、別の人は返さない。
+ */
+export const MEMBER_CARD_FULL_REBUILD_WITH_DB_MS = 24 * 60 * 60 * 1000;
 /** 表にいない人が来たとき、表がこれより古ければ変わった人だけ読み足してから答える（連携したばかりの人のため）。 */
 export const MEMBER_CARD_MISS_REFRESH_MS = 2 * 60 * 1000;
 /** 読み足すときに前の時刻からさかのぼる幅（時計のずれ・反映の遅れの分）。 */
@@ -163,6 +174,12 @@ export const MEMBER_CARD_YIELD_CAP_MS = 2 * 60 * 1000;
 const BUDGET_WAIT_CAP_MS = 30 * 1000;
 /** 1 回の問い合わせが表を待つ時間。過ぎたら「混雑」を返す。 */
 export const MEMBER_CARD_WAIT_MS = 25 * 1000;
+/**
+ * 後ろに項目がある項目（既定の line_crm.line_user_id）の表を初めて作るとき、待つのはここまで。
+ * 間に合わなければ後の項目（socialplus.line）の表で答える（#199 見直し P2①。1/7 の LINE CRM の切り替えで、
+ * line_crm の全件読みが終わるまで全員が 503 にならないように）。
+ */
+export const MEMBER_CARD_FIRST_BUILD_GRACE_MS = 3 * 1000;
 /** 表づくりでページの間に置く最小の間。枠が減っていればもっと待つ（paceByBudget）。 */
 export const MEMBER_CARD_PAGE_PAUSE_MS = 300;
 /**
@@ -172,17 +189,93 @@ export const MEMBER_CARD_PAGE_PAUSE_MS = 300;
  */
 export const MEMBER_CARD_ADMIN_REFRESH_MS = 3 * 60 * 1000;
 
-/** builtAt = 全件を見終えた時刻、refreshedAt = 最後に読み足した（または全件を見た）時刻。 */
-type LineIndex = { builtAt: number; refreshedAt: number; map: Map<string, string> };
+/**
+ * builtAt = 全件を見終えた時刻、refreshedAt = 最後に読み足した（または全件を見た）時刻。
+ * map のキーは LINE ユーザー ID のハッシュ（memberCardLineKey）、値は顧客 GID。
+ */
+export type LineIndex = { builtAt: number; refreshedAt: number; map: Map<string, string> };
 type IndexOutcome = LineIndex | "none" | "failed" | "throttled";
+
+/**
+ * 表を DB に残す入れ物（T さんの決定 2026-12-29・案 B）。出し直したあとは DB から読み、変わった人だけ読み足す。
+ * route と夜中の作り直しだけが渡す（試験では渡さない＝今までどおりメモリだけ）。
+ */
+export type LineIndexStore = {
+  load(shop: string, fieldKey: string): Promise<LineIndex | null>;
+  save(shop: string, fieldKey: string, index: LineIndex): Promise<void>;
+};
 
 const lineIndexCache = new Map<string, LineIndex>();
 const lineIndexBuilds = new Map<string, Promise<IndexOutcome>>();
+const lineIndexLoads = new Map<string, Promise<void>>();
+/** DB に最後に残した時刻（読み足しのたびに数 MB を書かないよう、読み足しは 30 分に 1 回まで残す） */
+const lineIndexSavedAt = new Map<string, number>();
+/** 表を DB に残した結果（キーごとに最後の 1 回）。null はうまくいった、文は失敗の訳。夜中の作り直しが待って数える */
+const lineIndexSaveResults = new Map<string, Promise<string | null>>();
+/** 作りかけが全件の表づくりか（読み足しでないか）。夜中・起動したときの作り直しが、全件の作りかけに相乗りできるように */
+const lineIndexBuildFull = new Map<string, boolean>();
+export const MEMBER_CARD_INCREMENTAL_SAVE_MS = 30 * 60 * 1000;
 
 /** 試験用: 表と作りかけの記録を消す。 */
 export function resetMemberCardLineIndex(): void {
   lineIndexCache.clear();
   lineIndexBuilds.clear();
+  lineIndexBuildFull.clear();
+  lineIndexSaveResults.clear();
+  lineIndexLoads.clear();
+  lineIndexSavedAt.clear();
+  redactedCustomers.clear();
+}
+
+/**
+ * 表のキー: LINE ユーザー ID を前後の空白を取って小文字にし、SHA-256 にしたもの。
+ * DB には LINE ユーザー ID をそのまま残さない（T さんの決定 2026-12-29）。
+ */
+export function memberCardLineKey(lineUserId: string): string {
+  return createHash("sha256").update(lineUserId.trim().toLowerCase()).digest("hex");
+}
+
+/**
+ * customers/redact で外した顧客（店ごと）。redact の前に始まった表づくりが終わったとき、
+ * 消した顧客の行を書き戻さないよう、表に入れる前にもう一度外す（#199 見直し P2）。
+ */
+const redactedCustomers = new Map<string, Set<string>>();
+
+/** 作り終えた表から、redact した顧客を外す */
+function dropRedactedCustomers(shop: string | undefined, index: LineIndex): void {
+  const ids = redactedCustomers.get(shop ?? "");
+  if (!ids || ids.size === 0) return;
+  for (const [lineKey, gid] of index.map) {
+    const numeric = numericCustomerId(gid);
+    if (numeric && ids.has(numeric)) index.map.delete(lineKey);
+  }
+}
+
+/** customers/redact: メモリの表からその顧客を外す（DB は memberCardLineIndexStore.server.ts で外す）。 */
+export function forgetMemberCardCustomer(shop: string, customerId: string | number): number {
+  const numeric = String(customerId).replace(/\D/g, "");
+  if (!numeric) return 0;
+  const ids = redactedCustomers.get(shop) ?? new Set<string>();
+  ids.add(numeric);
+  redactedCustomers.set(shop, ids);
+  let removed = 0;
+  for (const [key, index] of lineIndexCache) {
+    if (!key.startsWith(`${shop}\n`)) continue;
+    for (const [lineKey, gid] of index.map) {
+      if (numericCustomerId(gid) === numeric) {
+        index.map.delete(lineKey);
+        removed += 1;
+      }
+    }
+  }
+  return removed;
+}
+
+/** アンインストール・shop/redact: メモリの表から店の分を消す。 */
+export function forgetMemberCardShop(shop: string): void {
+  for (const key of [...lineIndexCache.keys()]) {
+    if (key.startsWith(`${shop}\n`)) lineIndexCache.delete(key);
+  }
 }
 
 function lineIndexKey(shop: string | undefined, field: LineIdField): string {
@@ -221,14 +314,20 @@ export async function getMemberIdByLineId(
     indexTtlMs?: number;
     fullRebuildMs?: number;
     missRefreshMs?: number;
+    /** 後ろに項目がある項目の、初めての表づくりを待つ時間（ミリ秒）。試験で差しかえる。 */
+    firstBuildGraceMs?: number;
     /** 表づくりの途中で鍵を取り直すための関数（route では unauthenticated.admin(shop)）。無ければ admin を使い続ける。 */
     freshAdmin?: () => Promise<Pick<AdminApiContext, "graphql">>;
     adminRefreshMs?: number;
     /** 精算・売上の読み込みが動いているか（動いている間は表づくりを待つ）。試験で差しかえる。 */
     moneyWorkActive?: () => boolean;
+    /** 表を DB に残す入れ物（route・夜中の作り直しだけが渡す）。 */
+    indexStore?: LineIndexStore;
+    /** 夜中の作り直し: 探さずに、項目ごとに全件を見て表を作り直すだけ（rebuildMemberCardLineIndex から使う）。 */
+    rebuildOnly?: (fieldKey: string, outcome: string) => void;
   } = {}
 ): Promise<GetMemberIdResponse> {
-  if (!lineUserId?.trim()) {
+  if (!lineUserId?.trim() && !options.rebuildOnly) {
     return { ok: false, error: "CUSTOMER_NOT_FOUND" };
   }
 
@@ -238,13 +337,16 @@ export async function getMemberIdByLineId(
   const waitMs = options.waitMs ?? MEMBER_CARD_WAIT_MS;
   const pagePauseMs = options.pagePauseMs ?? MEMBER_CARD_PAGE_PAUSE_MS;
   const indexTtlMs = options.indexTtlMs ?? MEMBER_CARD_INDEX_TTL_MS;
-  const fullRebuildMs = options.fullRebuildMs ?? MEMBER_CARD_FULL_REBUILD_MS;
+  const fullRebuildMs =
+    options.fullRebuildMs ?? (options.indexStore ? MEMBER_CARD_FULL_REBUILD_WITH_DB_MS : MEMBER_CARD_FULL_REBUILD_MS);
   const missRefreshMs = options.missRefreshMs ?? MEMBER_CARD_MISS_REFRESH_MS;
+  const firstBuildGraceMs = options.firstBuildGraceMs ?? MEMBER_CARD_FIRST_BUILD_GRACE_MS;
   const adminRefreshMs = options.adminRefreshMs ?? MEMBER_CARD_ADMIN_REFRESH_MS;
   const moneyWorkActive = options.moneyWorkActive ?? settlementWorkActive;
   const query = customersQuery(fields);
   const lineVariables = lineFieldSelections(fields).variables;
   const lineIdNorm = lineUserId.trim().toLowerCase();
+  const lineKeyNorm = memberCardLineKey(lineIdNorm);
   const startedAt = now();
   const waitUntil = startedAt + waitMs;
   console.info("[member-card] Searching for LINE sub (last4):", lineIdNorm.slice(-4));
@@ -340,7 +442,13 @@ export async function getMemberIdByLineId(
         const pageInfo = json.data?.customers?.pageInfo;
         if (pageCount === 0 && !base) {
           if (nodes.length === 0) console.warn("[member-card]", search, "returned 0 customers.");
-          else console.info("[member-card] Full scan first page:", search, nodes.length, "customers");
+          else
+            console.info(
+              "[member-card] Full scan first page:", search, nodes.length, "customers",
+              // 1 回の問い合わせの重さ（Shopify の上限は 1000。#199 の P1 で開発ストアの数字を取る）
+              `requestedQueryCost=${json.extensions?.cost?.requestedQueryCost ?? "?"}`,
+              `actualQueryCost=${json.extensions?.cost?.actualQueryCost ?? "?"}`
+            );
         }
         for (const node of nodes) {
           if (!node) continue;
@@ -353,7 +461,7 @@ export async function getMemberIdByLineId(
           }
           const stored = customerLineId(node, fields);
           if (stored) {
-            const key = stored.toLowerCase();
+            const key = memberCardLineKey(stored);
             // 同じ LINE ID が 2 人にあるとき: 全件では先に返った人（Shopify の並び順で先の人）を残し、
             // 読み足しでは新しく変わった人で上書きする（LINE の連携を別の人に付け替えたときに新しい人を出す）。
             // 前の 1 人ずつ全件を見る作りも、先に見つけた人を返していた。
@@ -383,47 +491,134 @@ export async function getMemberIdByLineId(
     }
   };
 
+  /** メモリに表が無ければ、DB に残した表を 1 回だけ読む（出し直したあと）。読めなくても続ける。 */
+  const triedLoad = new Set<string>();
+  const loadPersistedIndex = async (key: string, field: LineIdField) => {
+    const store = options.indexStore;
+    if (!store || !options.shop || lineIndexCache.has(key)) return;
+    // 1 回の問い合わせで DB を読むのは 1 回まで（読めなければ次の問い合わせで読む）
+    if (triedLoad.has(key)) return;
+    triedLoad.add(key);
+    let loading = lineIndexLoads.get(key);
+    if (!loading) {
+      const shop = options.shop;
+      loading = store
+        .load(shop, fieldLabel(field))
+        .then((saved) => {
+          if (saved && !lineIndexCache.has(key)) {
+            dropRedactedCustomers(shop, saved);
+            lineIndexCache.set(key, saved);
+            console.info(
+              "[member-card] Index loaded from DB:", fieldLabel(field), saved.map.size, "ids,",
+              "built", Math.round((now() - saved.builtAt) / 60000), "min ago"
+            );
+          }
+        })
+        .catch((err) => {
+          console.warn("[member-card] Could not load index from DB:", fieldLabel(field), err instanceof Error ? err.message : err);
+          // 一度の失敗で二度と読まない、にならないよう、次の問い合わせでもう一度読む（#199 見直し P3）
+          lineIndexLoads.delete(key);
+        });
+      lineIndexLoads.set(key, loading);
+    }
+    await loading;
+  };
+
+  /** 作った表を DB に残す（待たない。失敗してもメモリの表で続ける）。全件の表は毎回、読み足しは 30 分に 1 回まで。 */
+  const saveIndex = (key: string, field: LineIdField, index: LineIndex, full: boolean) => {
+    const store = options.indexStore;
+    if (!store || !options.shop) return;
+    if (full && index.map.size === 0) {
+      // エラー無しで 0 件だった全件の表で、DB の表を消さない（#199 見直し P3）
+      console.warn("[member-card] Full index has 0 ids. Not saving to DB:", fieldLabel(field));
+      lineIndexSaveResults.set(key, Promise.resolve("empty"));
+      return;
+    }
+    const last = lineIndexSavedAt.get(key);
+    if (!full && last !== undefined && now() - last < MEMBER_CARD_INCREMENTAL_SAVE_MS) return;
+    lineIndexSavedAt.set(key, now());
+    lineIndexSaveResults.set(
+      key,
+      store.save(options.shop, fieldLabel(field), index).then(
+        () => null,
+        (err) => {
+          const reason = err instanceof Error ? err.message : String(err);
+          console.warn("[member-card] Could not save index to DB:", fieldLabel(field), reason);
+          return reason;
+        }
+      )
+    );
+  };
+
   /**
    * 表を返す。新しい表があればそれ、作りかけがあれば相乗り、無ければ作り始める。待ちすぎたら "timeout"。
-   * 表が 15 分より古く 6 時間より新しければ、変わった人だけ読み足す（全件は見ない）。
+   * 表が 15 分より古く、全件の見直しの間隔（DB に残す店は 24 時間・残さないときは 6 時間）より新しければ、
+   * 変わった人だけ読み足す（全件は見ない）。
    * refreshIfOlderThan を渡すと、表がそれより古いときも読み足す（表にいない人が来たとき）。
    */
   const fieldIndexFor = async (
     field: LineIdField,
     fieldIndex: number,
-    refreshIfOlderThan?: number
-  ): Promise<IndexOutcome | "timeout"> => {
+    refreshIfOlderThan?: number,
+    forceFull = false,
+    graceMs?: number
+  ): Promise<IndexOutcome | "timeout" | "building"> => {
     const key = lineIndexKey(options.shop, field);
+    await loadPersistedIndex(key, field);
     const cached = lineIndexCache.get(key);
     const maxAge = refreshIfOlderThan ?? indexTtlMs;
-    if (cached && now() - cached.refreshedAt < maxAge) return cached;
+    if (!forceFull && cached && now() - cached.refreshedAt < maxAge) return cached;
 
     let build = lineIndexBuilds.get(key);
+    if (build && forceFull) {
+      // 作りかけが全件の表づくりなら、それに相乗りして終える（起動した直後に問い合わせが来たとき、全件読みを 2 回重ねない。#199 見直し P3①）
+      if (lineIndexBuildFull.get(key)) return build;
+      // 夜中の作り直し: 作りかけ（読み足し）が終わるのを待ってから、全件を見る
+      await build.catch(() => undefined);
+      build = lineIndexBuilds.get(key);
+    }
     if (!build) {
-      const incremental = cached && now() - cached.builtAt < fullRebuildMs ? cached : undefined;
+      const incremental = !forceFull && cached && now() - cached.builtAt < fullRebuildMs ? cached : undefined;
       console.info(
         incremental ? "[member-card] Refreshing index (changed customers only):" : "[member-card] Tag miss. Building index (full scan):",
         fieldLabel(field)
       );
       build = buildFieldIndex(field, fieldIndex, incremental)
         .then((outcome) => {
-          if (typeof outcome === "object") lineIndexCache.set(key, outcome);
+          if (typeof outcome === "object") {
+            const previous = lineIndexCache.get(key);
+            if (!incremental && outcome.map.size === 0 && previous && previous.map.size > 0) {
+              // エラー無しで 0 件だった全件の表で、前の表を置きかえない。置きかえると、そのあとの読み足しで
+              // DB までほぼ空になり、24 時間「見つからない」が続く（#199 見直し P3）
+              console.warn("[member-card] Full index has 0 ids. Keeping previous index:", fieldLabel(field), previous.map.size, "ids");
+              return previous;
+            }
+            dropRedactedCustomers(options.shop, outcome);
+            lineIndexCache.set(key, outcome);
+            saveIndex(key, field, outcome, !incremental);
+          }
           return outcome;
         })
         .catch((): IndexOutcome => "failed")
         .finally(() => {
-          if (lineIndexBuilds.get(key) === build) lineIndexBuilds.delete(key);
+          if (lineIndexBuilds.get(key) === build) {
+            lineIndexBuilds.delete(key);
+            lineIndexBuildFull.delete(key);
+          }
         });
       lineIndexBuilds.set(key, build);
+      lineIndexBuildFull.set(key, !incremental);
     } else {
       console.info("[member-card] Tag miss. Joining index build:", fieldLabel(field));
     }
 
-    const remaining = waitUntil - now();
-    if (remaining <= 0) return "timeout";
+    if (forceFull) return build;
+    // 後ろに項目がある、初めての表づくり: 少しだけ待ち、まだなら作りかけを待たずに次の項目の表で探す（#199 見直し P2①）
+    const remaining = graceMs !== undefined ? Math.min(graceMs, Math.max(0, waitUntil - now())) : waitUntil - now();
+    if (remaining <= 0) return graceMs !== undefined ? "building" : "timeout";
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), remaining);
+    const timeout = new Promise<"timeout" | "building">((resolve) => {
+      timer = setTimeout(() => resolve(graceMs !== undefined ? "building" : "timeout"), remaining);
     });
     try {
       return await Promise.race([build, timeout]);
@@ -433,6 +628,41 @@ export async function getMemberIdByLineId(
   };
 
   try {
+    // ── 夜中の作り直し: 探さずに、項目ごとに全件を見て表を作り直す（T さんの決定 2026-12-29・4:00）──
+    if (options.rebuildOnly) {
+      for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex += 1) {
+        const field = fields[fieldIndex];
+        if (!isLegacyLineIdField(field)) {
+          const state = await lineFieldFilterState(admin, options.shop, field, now(), { sleep: wait });
+          if (state !== "usable") {
+            options.rebuildOnly(fieldLabel(field), `skipped (${state})`);
+            if (state === "unknown") break;
+            continue;
+          }
+        }
+        const key = lineIndexKey(options.shop, field);
+        // 出し直したあとメモリが空でも、DB の表を読んでから前の表を取る（前の表を残したときに「kept previous」と出す。#199 見直し P3①）
+        await loadPersistedIndex(key, field);
+        const before = lineIndexCache.get(key);
+        lineIndexSaveResults.delete(key);
+        const outcome = await fieldIndexFor(field, fieldIndex, undefined, true);
+        // DB に残せたかまで待つ。残せなければ失敗として返す（次の出し直しで古い行を使い、昼に全件読みになるのを知らせる。#199 見直し P2）
+        const notSaved = typeof outcome === "object" && outcome !== before ? await (lineIndexSaveResults.get(key) ?? null) : null;
+        options.rebuildOnly(
+          fieldLabel(field),
+          typeof outcome !== "object"
+            ? outcome
+            : outcome === before
+              ? `kept previous ${outcome.map.size} ids (full scan returned 0)`
+              : notSaved
+                ? `built ${outcome.map.size} ids (not saved: ${notSaved})`
+                : `built ${outcome.map.size} ids`
+        );
+        if (outcome === "failed" || outcome === "throttled") break;
+      }
+      return { ok: false, error: "CUSTOMER_NOT_FOUND" };
+    }
+
     // ── ファストパス: タグ検索（write_customers スコープ取得後、2回目以降に有効）──
     const lineTag = `${LINE_TAG_PREFIX}${lineIdNorm}`;
     const tagJson = await runQuery(`tag:"${lineTag}"`, null).catch(() => null);
@@ -469,7 +699,25 @@ export async function getMemberIdByLineId(
         }
       }
 
-      let outcome = await fieldIndexFor(field, fieldIndex);
+      // この項目の表がまだ無く（メモリにも DB にも）、後ろに項目があるときは、表づくりを始めるだけにして
+      // 作り終わるまで待たず、次の項目の表で探す。1/7 の LINE CRM の切り替えで line_crm.line_user_id の表を
+      // 初めて作る間も、socialplus.line の表にいる人には答えられる（#199 見直し P2①）。
+      const fieldKey = lineIndexKey(options.shop, field);
+      await loadPersistedIndex(fieldKey, field);
+      const hasLaterField = fieldIndex < fields.length - 1;
+      let outcome: Awaited<ReturnType<typeof fieldIndexFor>>;
+      if (hasLaterField && !lineIndexCache.has(fieldKey)) {
+        outcome = await fieldIndexFor(field, fieldIndex, undefined, false, firstBuildGraceMs);
+        if (outcome === "building") {
+          // 表づくりは裏で続く。後の項目で見つからなくても、この項目にいる人かもしれないので「見つからない」とは言わない。
+          // 失敗（failed・throttled）は今までどおり下で止める（後の項目へは進まない。レビュー #36 の P2-1）
+          console.warn("[member-card] Index not ready yet. Answer from later field:", fieldLabel(field));
+          unsureMiss = true;
+          continue;
+        }
+      } else {
+        outcome = await fieldIndexFor(field, fieldIndex);
+      }
       // 15 分・6 時間を過ぎた読み足し・見直しが失敗・枠切れ・時間切れでも、手元に表があればそれで答える
       // （全件を見た表なので「いない」も言える。初めての表づくりのときだけ下で混雑・エラーを返す）。
       if (typeof outcome !== "object" && outcome !== "none") {
@@ -485,7 +733,7 @@ export async function getMemberIdByLineId(
       if (
         typeof outcome === "object" &&
         !staleReason &&
-        !outcome.map.has(lineIdNorm) &&
+        !outcome.map.has(lineKeyNorm) &&
         now() - outcome.refreshedAt >= missRefreshMs
       ) {
         const refreshed = await fieldIndexFor(field, fieldIndex, missRefreshMs);
@@ -509,7 +757,7 @@ export async function getMemberIdByLineId(
       }
       if (outcome === "none") continue;
 
-      const customerGid = outcome.map.get(lineIdNorm);
+      const customerGid = outcome.map.get(lineKeyNorm);
       if (!customerGid) {
         if (staleReason) unsureMiss = true;
         continue;
@@ -555,4 +803,27 @@ export async function getMemberIdByLineId(
     console.error("getMemberIdByLineId error:", err instanceof Error ? err.message : err);
     return { ok: false, error: "API_ERROR" };
   }
+}
+
+/**
+ * 夜中の作り直し（T さんの決定 2026-12-29・4:00）。項目ごとに全件を見て表を作り直し、DB に残す。
+ * 精算・売上の読み込みが動いていれば、今までどおりページの合間で待つ。
+ */
+export async function rebuildMemberCardLineIndex(
+  admin: Pick<AdminApiContext, "graphql">,
+  options: {
+    shop: string;
+    indexStore: LineIndexStore;
+    freshAdmin?: () => Promise<Pick<AdminApiContext, "graphql">>;
+    fields?: readonly LineIdField[];
+  }
+): Promise<Array<{ field: string; outcome: string }>> {
+  const results: Array<{ field: string; outcome: string }> = [];
+  await getMemberIdByLineId(admin, "", {
+    ...options,
+    rebuildOnly: (field, outcome) => {
+      results.push({ field, outcome });
+    },
+  });
+  return results;
 }

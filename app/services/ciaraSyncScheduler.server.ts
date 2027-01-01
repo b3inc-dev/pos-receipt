@@ -40,6 +40,8 @@ export type CiaraSchedulerOptions = {
   /** 動かす条件（自社用・鍵・読む先・DB）。false なら始めない */
   ready: () => boolean;
   work: () => Promise<void>;
+  /** キューに足す設定（例: 長い仕事の expireInSeconds）。無ければ今までどおり */
+  queueOptions?: Record<string, unknown>;
   createBoss?: () => SchedulerBoss;
   /** 列を作るやり直しの回数と間（ミリ秒） */
   queueAttempts?: number;
@@ -86,6 +88,7 @@ export function createCiaraSyncScheduler(opts: CiaraSchedulerOptions) {
     cron,
     ready,
     work,
+    queueOptions = {},
     createBoss = () =>
       new PgBoss({ connectionString: process.env.DATABASE_URL, application_name: `pos-receipt-${tag}` }) as unknown as SchedulerBoss,
     queueAttempts = 3,
@@ -119,7 +122,7 @@ export function createCiaraSyncScheduler(opts: CiaraSchedulerOptions) {
       boss.on("error", (err: Error) => console.error(`[${tag}]`, err));
       try {
         await boss.start();
-        await createQueueWithRetry(boss, queue, { name: queue, retryLimit: 0 }, {
+        await createQueueWithRetry(boss, queue, { name: queue, retryLimit: 0, ...queueOptions }, {
           tag,
           attempts: queueAttempts,
           delayMs: queueRetryDelayMs,
