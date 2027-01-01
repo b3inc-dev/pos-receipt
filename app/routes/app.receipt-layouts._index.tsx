@@ -104,6 +104,17 @@ export default function ReceiptLayoutsIndex() {
               </InlineStack>
             </Card>
           </Layout.Section>
+          <Layout.Section>
+            <Card>
+              <InlineStack align="space-between" blockAlign="center" gap="300">
+                <BlockStack gap="100">
+                  <Text as="h3" variant="headingSm">標準のレシートに足す文</Text>
+                  <Text as="p" tone="subdued">Shopify の標準の販売レシートの下に、発送予定日とスタッフの名前を出します。</Text>
+                </BlockStack>
+                <Button onClick={() => navigate(`/app/receipt-layouts/standard-extras${q}`)}>開く</Button>
+              </InlineStack>
+            </Card>
+          </Layout.Section>
         </Layout>
       </Page>
     </PolarisPageWrapper>
