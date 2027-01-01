@@ -641,6 +641,8 @@ export async function getMemberIdByLineId(
           }
         }
         const key = lineIndexKey(options.shop, field);
+        // 出し直したあとメモリが空でも、DB の表を読んでから前の表を取る（前の表を残したときに「kept previous」と出す。#199 見直し P3①）
+        await loadPersistedIndex(key, field);
         const before = lineIndexCache.get(key);
         lineIndexSaveResults.delete(key);
         const outcome = await fieldIndexFor(field, fieldIndex, undefined, true);
