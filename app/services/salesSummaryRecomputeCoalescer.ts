@@ -1,10 +1,10 @@
 /**
  * 売上サマリーの日次の数え直しを、同じ店・同じ日でまとめる（orders/updated のキュー用）。
  *
- * 数え直しは Shopify から今の注文を読み直すので、Webhook が届いたあとに始まった数え直しが
- * 一度でも成功していれば、その Webhook のための数え直しは要らない。
+ * 数え直しは Shopify から今の注文を読み直すので、その注文の自動の反映と返金計上店 gid を
+ * 書き終えたあとに始まった数え直しが一度でも成功していれば、その注文のための数え直しは要らない。
  * 年末などで Webhook が多いと 1 件ずつ数え直してキューが何十時間も詰まるため（2026-12-31 Ciara）、
- * 「ジョブが積まれた時刻より後に始まって成功した数え直し」がある日は飛ばす。
+ * 「gid などを書き終えた時刻より後に始まって成功した数え直し」がある日は飛ばす（#204 見直し P1）。
  *
  * 返金計上店（pos.refund_aggregation_location_gid）の書き込みと会計前・返金前の自動の反映は
  * 注文ごとに要るので、ここでは飛ばさない（呼び出し側で毎回行う）。
@@ -18,9 +18,9 @@ export class SalesSummaryRecomputeCoalescer {
     return `${shopId}|${date}`;
   }
 
-  /** ジョブが積まれた時刻（enqueuedAt）のあとに始まった成功済みの数え直しが無い日だけ返す */
-  datesNeedingRecompute(shopId: string, dates: string[], enqueuedAt: Date | null | undefined): string[] {
-    const t = enqueuedAt instanceof Date ? enqueuedAt.getTime() : NaN;
+  /** 書き終えた時刻（syncedAt）のあとに始まった成功済みの数え直しが無い日だけ返す */
+  datesNeedingRecompute(shopId: string, dates: string[], syncedAt: Date | null | undefined): string[] {
+    const t = syncedAt instanceof Date ? syncedAt.getTime() : NaN;
     if (!Number.isFinite(t)) return [...dates];
     return dates.filter((d) => {
       const started = this.lastSuccessStartedAt.get(this.key(shopId, d));

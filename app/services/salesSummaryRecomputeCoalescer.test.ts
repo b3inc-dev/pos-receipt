@@ -58,20 +58,49 @@ describe("SalesSummaryRecomputeCoalescer", () => {
 
 describe("salesSummaryWebhookQueue のまとめ方", () => {
   const src = readFileSync(join(here, "salesSummaryWebhookQueue.server.ts"), "utf8");
+  const fastStart = src.indexOf("ORDER_FAST_SYNC_QUEUE_NAME,\n    { pollingIntervalSeconds: 1");
+  const slowStart = src.indexOf("SALES_SUMMARY_WEBHOOK_QUEUE_NAME,\n    { pollingIntervalSeconds: 2");
+  const fast = src.slice(fastStart, slowStart);
+  const slow = src.slice(slowStart);
 
-  it("返金計上店の書き込みと自動の反映は、数え直しを飛ばすかどうかより前に行う", () => {
-    const slow = src.slice(src.indexOf("SALES_SUMMARY_WEBHOOK_QUEUE_NAME,\n    { pollingIntervalSeconds: 2"));
-    const runAt = slow.indexOf("await runOrderFastSync(");
-    const summaryAt = slow.indexOf("await executeSalesSummaryOrderWebhookJob(");
-    const skipAt = slow.indexOf("if (skipped)");
-    assert.ok(runAt > 0 && summaryAt > runAt && skipAt > summaryAt);
+  it("速いキューは、自動の反映と gid を書き終えてから、その時刻を付けて数え直しを積む（#204 見直し P1）", () => {
+    assert.ok(fastStart > 0 && slowStart > fastStart);
+    const runAt = fast.indexOf("await runOrderFastSync(");
+    const finallyAt = fast.indexOf("} finally {");
+    const sendAt = fast.indexOf("await sendRecountJob(boss, { shopDomain, payload, syncedAt: new Date().toISOString() });");
+    assert.ok(runAt > 0 && finallyAt > runAt && sendAt > finallyAt);
   });
 
-  it("ジョブの積まれた時刻を読み、成功したときだけ覚える", () => {
-    assert.match(src, /includeMetadata: true/);
-    assert.match(src, /job\.createdOn/);
-    const retryAt = src.indexOf("throw new Error(\"sales-summary background incomplete\")");
-    const markAt = src.indexOf("recomputeCoalescer.markRecomputed(");
+  it("数え直しは、gid を書き終えた時刻（syncedAt）と比べる。積まれた時刻（createdOn）では比べない", () => {
+    assert.doesNotMatch(src, /job\.createdOn/);
+    assert.match(slow, /recomputeCoalescer\.datesNeedingRecompute\(dbShop\.id, dates, comparedAt\)/);
+    assert.match(slow, /data\.syncedAt \? Date\.parse\(data\.syncedAt\)/);
+  });
+
+  it("速いキューを通っていない古いジョブは、速いキューへ回して数え直さない", () => {
+    const convertAt = slow.indexOf("if (await sendFastSyncJob(boss, { shopDomain, payload })) {");
+    const summaryAt = slow.indexOf("await executeSalesSummaryOrderWebhookJob(");
+    assert.ok(convertAt > 0 && summaryAt > convertAt);
+    assert.match(slow.slice(convertAt, convertAt + 120), /continue;/);
+  });
+
+  it("回せずにここで書いたときは、書き終えた時刻で比べる", () => {
+    const runAt = slow.indexOf("await runOrderFastSync(");
+    const nowAt = slow.indexOf("comparedAt = new Date();");
+    const summaryAt = slow.indexOf("await executeSalesSummaryOrderWebhookJob(");
+    assert.ok(runAt > 0 && nowAt > runAt && summaryAt > nowAt);
+  });
+
+  it("成功したときだけ覚える", () => {
+    const retryAt = slow.indexOf('throw new Error("sales-summary background incomplete")');
+    const markAt = slow.indexOf("recomputeCoalescer.markRecomputed(");
     assert.ok(retryAt > 0 && markAt > retryAt);
+  });
+
+  it("Webhook を受けたら速いキューに積み、積めなければ数え直しのキューで全部行う", () => {
+    const enq = src.slice(src.indexOf("export async function enqueueSalesSummaryOrdersUpdatedJob("));
+    const fastAt = enq.indexOf("if (await sendFastSyncJob(boss, { shopDomain, payload })) return true;");
+    const slowAt = enq.indexOf("await sendRecountJob(boss, { shopDomain, payload });");
+    assert.ok(fastAt > 0 && slowAt > fastAt);
   });
 });

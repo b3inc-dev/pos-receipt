@@ -83,18 +83,11 @@ describe("salesSummaryWebhookQueue のワーカー", () => {
     assert.match(fastBody, /await runOrderFastSync\(/);
   });
 
-  it("積むときは速いキューに先に積み、積めたかどうかを数え直しのジョブに残す", () => {
-    const enq = src.slice(src.indexOf("export async function enqueueSalesSummaryOrdersUpdatedJob("));
-    const fastAt = enq.indexOf("boss.send(ORDER_FAST_SYNC_QUEUE_NAME");
-    const dataAt = enq.indexOf("const data: JobData = { shopDomain, payload, fastSyncQueued };");
-    assert.ok(fastAt > 0 && dataAt > fastAt);
-  });
-
-  it("数え直しのキューでは、速いキューに積めなかったジョブだけ gid を書き、再計算より先に行う", () => {
+  it("数え直しのキューでは、速いキューに回せなかったジョブだけ gid を書き、再計算より先に行う", () => {
     const slow = src.slice(src.indexOf("SALES_SUMMARY_WEBHOOK_QUEUE_NAME,\n    { pollingIntervalSeconds: 2"));
-    const flagAt = slow.indexOf("if (!(job.data as JobData).fastSyncQueued) {");
+    const convertAt = slow.indexOf("if (await sendFastSyncJob(");
     const runAt = slow.indexOf("await runOrderFastSync(");
     const summaryAt = slow.indexOf("await executeSalesSummaryOrderWebhookJob(");
-    assert.ok(flagAt > 0 && runAt > flagAt && summaryAt > runAt);
+    assert.ok(convertAt > 0 && runAt > convertAt && summaryAt > runAt);
   });
 });
