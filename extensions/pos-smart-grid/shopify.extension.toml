@@ -25,6 +25,11 @@ target = "pos.home.modal.render"
 module = "./src/SpecialRefundOrderAction.jsx"
 target = "pos.order-details.action.menu-item.render"
 
+# 注文詳細の行を押すと POS が開く画面（画面側で shopify.order.id を読む。T の実機 2027-01-01 読み込みエラー）
+[[extensions.targeting]]
+module = "./src/SpecialRefundModal.jsx"
+target = "pos.order-details.action.render"
+
 # ============================================================
 # 商品券（会計前の額面入力・後からの釣銭調整・会計後の自動登録。ホームタイルは任意で追加）
 # タイルをスマートグリッドに置かなくても、取引詳細メニュー表示のために tile target を定義
@@ -48,6 +53,11 @@ target = "pos.home.modal.render"
 [[extensions.targeting]]
 module = "./src/VoucherOrderAction.jsx"
 target = "pos.order-details.action.menu-item.render"
+
+# 注文詳細の行を押すと POS が開く画面（画面側で shopify.order.id を読む。T の実機 2027-01-01 読み込みエラー）
+[[extensions.targeting]]
+module = "./src/VoucherModal.jsx"
+target = "pos.order-details.action.render"
 
 # 会計後の画面: 会計の前に入れた額面があれば、商品券調整を自動で登録して一行で知らせる（docs/VOUCHER_CART_ENTRY.md）
 [[extensions.targeting]]
@@ -163,6 +173,16 @@ target = "pos.home.modal.render"
 module = "./src/SalesReceiptOrderAction.jsx"
 target = "pos.order-details.action.menu-item.render"
 
+# 注文詳細の行を押すと POS が開く画面（画面側で shopify.order.id を読む。T の実機 2027-01-01 読み込みエラー）
+[[extensions.targeting]]
+module = "./src/SalesReceiptModal.jsx"
+target = "pos.order-details.action.render"
+
 [[extensions.targeting]]
 module = "./src/SalesReceiptOrderAction.jsx"
 target = "pos.purchase.post.action.menu-item.render"
+
+# 会計後の行を押すと POS が開く画面（同上）
+[[extensions.targeting]]
+module = "./src/SalesReceiptModal.jsx"
+target = "pos.purchase.post.action.render"

@@ -296,11 +296,15 @@ export function SpecialRefundModal({ initialListSegment = "refunded", listNote =
     } catch (_) {
       /* 読めないときは下の Order API だけで決める */
     }
-    // 会計が終わった画面の「商品券釣銭登録」の行から開いたとき: この画面が受け取る注文（Order API）を使う
-    if (!vid && !rid && initialListSegment === "voucher_change") {
+    // 会計が終わった画面・注文詳細の行から開いたとき: この画面が受け取る注文（Order API）を使う
+    // （POS が行を自分で描いて onClick を呼ばないと目印が入らない。T の実機 2027-01-01 読み込みエラー）
+    if (!vid && !rid) {
       try {
         const oid = globalThis?.shopify?.order?.id;
-        if (oid != null && oid !== "") vid = String(oid);
+        if (oid != null && oid !== "") {
+          if (initialListSegment === "voucher_change") vid = String(oid);
+          else rid = String(oid);
+        }
       } catch (_) {
         /* ホームのタイルには注文が無い */
       }
