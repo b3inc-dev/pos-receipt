@@ -92,4 +92,10 @@ describe("developmentStoreState（はい・いいえ・分からない）", () =
     assert.equal(await developmentStoreState(adminReturning({ errors: [{ message: "x" }], data: null })), "unknown");
     assert.equal(await developmentStoreState({ graphql: async () => { throw new Error("401"); } }), "unknown");
   });
+  it("errors があれば、data に値があっても unknown（#186 見直し P3）", async () => {
+    const errors = [{ message: "Access denied for plan field" }];
+    assert.equal(await developmentStoreState(adminReturning({ errors, data: { shop: { plan: { partnerDevelopment: false } } } })), "unknown");
+    assert.equal(await developmentStoreState(adminReturning({ errors, data: { shop: { plan: { partnerDevelopment: true } } } })), "unknown");
+    assert.equal(await developmentStoreState(adminReturning({ errors: [], data: { shop: { plan: { partnerDevelopment: false } } } })), "no");
+  });
 });

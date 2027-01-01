@@ -63,6 +63,67 @@ export function locationGidMatches(
   return aggRaw === settlementRaw;
 }
 
+/** 返金 TX のうち、POS 端末の返金を見分けるのに使う項目 */
+type PosDeviceRefundTxLike = {
+  id?: string | null;
+  kind?: string | null;
+  location?: { id?: string | null } | null;
+  device?: { id?: string | null } | null;
+  parentTransaction?: { id?: string | null; location?: { id?: string | null } | null } | null;
+};
+
+/**
+ * POS 端末で行ったのにロケーションの付かない返金に、販売した店を入れる。
+ *
+ * POS の「注文のキャンセル」は、返金 TX に device（POS 端末）は付くが location が付かない
+ * （2026-12-26 #303134446 で確認）。そのままだと「POS 以外の返金」として計上先の店（オンラインストア等）で
+ * 数えてしまい、販売店は売上だけ残る。device の付いた返金は POS の返金なので、
+ * 元の決済（parentTransaction）の店 → 注文の販売店の順で店を入れる。
+ * device も location も無い返金（管理画面・アプリの refundCreate）はそのまま。
+ */
+export function fillPosDeviceRefundLocations<
+  T extends PosDeviceRefundTxLike,
+  R extends { transactions?: T[] | null },
+  O extends {
+    retailLocation?: { id?: string | null } | null;
+    transactions?: T[] | null;
+    refunds?: R[] | null;
+  },
+>(order: O): O {
+  const orderTxById = new Map<string, T>();
+  for (const tx of order.transactions ?? []) {
+    if (tx?.id) orderTxById.set(String(tx.id), tx);
+  }
+  const effectiveLocationId = (tx: T): string | null => {
+    if (String(tx.kind ?? "").toUpperCase() !== "REFUND") return null;
+    if (tx.location?.id) return null;
+    const sameTx = tx.id ? orderTxById.get(String(tx.id)) : undefined;
+    if (sameTx?.location?.id) return String(sameTx.location.id);
+    const deviceId = tx.device?.id ?? sameTx?.device?.id;
+    if (!deviceId) return null;
+    const parent = tx.parentTransaction ?? sameTx?.parentTransaction ?? null;
+    const parentLoc =
+      parent?.location?.id ??
+      (parent?.id ? orderTxById.get(String(parent.id))?.location?.id : null);
+    return (parentLoc || order.retailLocation?.id || null) as string | null;
+  };
+  const fill = (tx: T): T => {
+    const loc = effectiveLocationId(tx);
+    return loc ? { ...tx, location: { id: loc } } : tx;
+  };
+  return {
+    ...order,
+    ...(order.transactions ? { transactions: order.transactions.map(fill) } : {}),
+    ...(order.refunds
+      ? {
+          refunds: order.refunds.map((r) =>
+            r.transactions ? { ...r, transactions: r.transactions.map(fill) } : r,
+          ),
+        }
+      : {}),
+  };
+}
+
 /** 返金トランザクション（refunds 配下）から POS ロケーション ID を取得 */
 export function getPosLocationFromRefundTransactions(
   order: OrderForRefundAggregation,
@@ -212,4 +273,66 @@ export function validateNonPosRefundAttributionLocations(
     return "「POSロケーション以外の返金の計上先」は1つのロケーションだけにしてください。";
   }
   return null;
+}
+
+/** 別の問い合わせで読み足す、取引ごとの端末 */
+export type PosDeviceTxExtra = { id?: string | null; device?: { id?: string | null } | null };
+
+type TxWithLocation = { id?: string | null; kind?: string | null; location?: { id?: string | null } | null };
+
+/**
+ * ロケーションの付かない返金 TX がある注文か（端末を読み足す対象）。
+ * 注文の取引と返金の取引のどちらかに、kind が REFUND で location の無いものがあれば true。
+ */
+export function orderHasRefundWithoutLocation(order: {
+  transactions?: TxWithLocation[] | null;
+  refunds?: Array<{ transactions?: TxWithLocation[] | null }> | null;
+}): boolean {
+  const missing = (tx: TxWithLocation) =>
+    String(tx?.kind ?? "").toUpperCase() === "REFUND" && !tx?.location?.id;
+  if ((order.transactions ?? []).some(missing)) return true;
+  return (order.refunds ?? []).some((r) => (r.transactions ?? []).some(missing));
+}
+
+/**
+ * ロケーションの付かない返金 TX の id（並べ替え済み）。端末の読み足しの結果を覚えるときのキーに使う
+ *（新しい返金が増えたら id が変わるので読み直す）。
+ */
+export function refundTxIdsWithoutLocation(order: {
+  transactions?: TxWithLocation[] | null;
+  refunds?: Array<{ transactions?: TxWithLocation[] | null }> | null;
+}): string[] {
+  const ids = new Set<string>();
+  const add = (tx: TxWithLocation) => {
+    if (String(tx?.kind ?? "").toUpperCase() === "REFUND" && !tx?.location?.id && tx?.id) ids.add(String(tx.id));
+  };
+  (order.transactions ?? []).forEach(add);
+  (order.refunds ?? []).forEach((r) => (r.transactions ?? []).forEach(add));
+  return [...ids].sort();
+}
+
+/**
+ * 読み足した端末（device）を、注文の取引と返金の取引に id で入れる。
+ * 端末が無い取引・id の合わない取引はそのまま。
+ */
+export function mergePosDeviceTxExtras<
+  T extends { id?: string | null; device?: { id?: string | null } | null },
+  O extends { transactions?: T[] | null; refunds?: Array<{ transactions?: T[] | null }> | null },
+>(order: O, extras: PosDeviceTxExtra[]): O {
+  const deviceById = new Map<string, string>();
+  for (const e of extras) {
+    if (e?.id && e.device?.id) deviceById.set(String(e.id), String(e.device.id));
+  }
+  if (deviceById.size === 0) return order;
+  const add = (tx: T): T => {
+    const d = tx?.id ? deviceById.get(String(tx.id)) : undefined;
+    return d && !tx.device?.id ? { ...tx, device: { id: d } } : tx;
+  };
+  return {
+    ...order,
+    ...(order.transactions ? { transactions: order.transactions.map(add) } : {}),
+    ...(order.refunds
+      ? { refunds: order.refunds.map((r) => (r.transactions ? { ...r, transactions: r.transactions.map(add) } : r)) }
+      : {}),
+  };
 }
