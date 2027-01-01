@@ -15,9 +15,16 @@ import { SystemPageNav } from "../components/SystemPageNav";
 import { fieldLabel, readLineIdFields } from "../utils/memberCardLineFields";
 import { AdminBlock, AdminIntro, StateBadge } from "../components/admin-ui";
 import { StoreBody } from "../components/StoreBody";
+import prisma from "../db.server";
+import { getAppSetting } from "../utils/appSettings.server";
+import {
+  memberCardRebuildNotice,
+  MEMBER_CARD_INDEX_REBUILD_RUN_KEY,
+  type MemberCardIndexRebuildRun,
+} from "../utils/memberCardIndexRun";
 
 export async function loader({ request }: LoaderFunctionArgs) {
-  await authenticate.admin(request);
+  const { session } = await authenticate.admin(request);
   if (!isInhouseMode()) {
     const url = new URL(request.url);
     const shop = url.searchParams.get("shop");
@@ -36,6 +43,19 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   const lineIdFields = readLineIdFields().map(fieldLabel);
 
+  // 夜中の作り直し・起動したときの作り始めがうまくいかなかったら、ここに出す（#199 見直し P2③）
+  let rebuildNotice: string | null = null;
+  try {
+    const row = await prisma.shop.findFirst({ where: { shopDomain: session.shop }, select: { id: true } });
+    if (row) {
+      rebuildNotice = memberCardRebuildNotice(
+        await getAppSetting<MemberCardIndexRebuildRun>(row.id, MEMBER_CARD_INDEX_REBUILD_RUN_KEY)
+      );
+    }
+  } catch (e) {
+    console.warn("[member-card-admin] could not read rebuild run", e);
+  }
+
   return {
     shop,
     lineIdFields,
@@ -44,6 +64,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     lineChannelSet,
     proxyPath,
     proxyUrl,
+    rebuildNotice,
   };
 }
 
@@ -77,6 +98,11 @@ export default function MemberCardAdminPage() {
                 ? "LINE とのつなぎ込みは済んでいます。"
                 : "LINE とのつなぎ込みがまだ済んでいません。下の「詳しい設定」を開発の担当の人に見てもらってください。"}
             </p>
+            {data.rebuildNotice && (
+              <p>
+                <StateBadge label="要確認" tone="warning" /> {data.rebuildNotice}
+              </p>
+            )}
           </AdminBlock>
           <AdminBlock title="会員証のリンク" description="LINE のメニューに、このリンクを置きます。">
             {data.proxyUrl ? (

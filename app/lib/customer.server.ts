@@ -170,6 +170,12 @@ export const MEMBER_CARD_YIELD_CAP_MS = 2 * 60 * 1000;
 const BUDGET_WAIT_CAP_MS = 30 * 1000;
 /** 1 回の問い合わせが表を待つ時間。過ぎたら「混雑」を返す。 */
 export const MEMBER_CARD_WAIT_MS = 25 * 1000;
+/**
+ * 後ろに項目がある項目（既定の line_crm.line_user_id）の表を初めて作るとき、待つのはここまで。
+ * 間に合わなければ後の項目（socialplus.line）の表で答える（#199 見直し P2①。1/7 の LINE CRM の切り替えで、
+ * line_crm の全件読みが終わるまで全員が 503 にならないように）。
+ */
+export const MEMBER_CARD_FIRST_BUILD_GRACE_MS = 3 * 1000;
 /** 表づくりでページの間に置く最小の間。枠が減っていればもっと待つ（paceByBudget）。 */
 export const MEMBER_CARD_PAGE_PAUSE_MS = 300;
 /**
@@ -298,6 +304,8 @@ export async function getMemberIdByLineId(
     indexTtlMs?: number;
     fullRebuildMs?: number;
     missRefreshMs?: number;
+    /** 後ろに項目がある項目の、初めての表づくりを待つ時間（ミリ秒）。試験で差しかえる。 */
+    firstBuildGraceMs?: number;
     /** 表づくりの途中で鍵を取り直すための関数（route では unauthenticated.admin(shop)）。無ければ admin を使い続ける。 */
     freshAdmin?: () => Promise<Pick<AdminApiContext, "graphql">>;
     adminRefreshMs?: number;
@@ -322,6 +330,7 @@ export async function getMemberIdByLineId(
   const fullRebuildMs =
     options.fullRebuildMs ?? (options.indexStore ? MEMBER_CARD_FULL_REBUILD_WITH_DB_MS : MEMBER_CARD_FULL_REBUILD_MS);
   const missRefreshMs = options.missRefreshMs ?? MEMBER_CARD_MISS_REFRESH_MS;
+  const firstBuildGraceMs = options.firstBuildGraceMs ?? MEMBER_CARD_FIRST_BUILD_GRACE_MS;
   const adminRefreshMs = options.adminRefreshMs ?? MEMBER_CARD_ADMIN_REFRESH_MS;
   const moneyWorkActive = options.moneyWorkActive ?? settlementWorkActive;
   const query = customersQuery(fields);
@@ -467,9 +476,13 @@ export async function getMemberIdByLineId(
   };
 
   /** メモリに表が無ければ、DB に残した表を 1 回だけ読む（出し直したあと）。読めなくても続ける。 */
+  const triedLoad = new Set<string>();
   const loadPersistedIndex = async (key: string, field: LineIdField) => {
     const store = options.indexStore;
     if (!store || !options.shop || lineIndexCache.has(key)) return;
+    // 1 回の問い合わせで DB を読むのは 1 回まで（読めなければ次の問い合わせで読む）
+    if (triedLoad.has(key)) return;
+    triedLoad.add(key);
     let loading = lineIndexLoads.get(key);
     if (!loading) {
       const shop = options.shop;
@@ -522,8 +535,9 @@ export async function getMemberIdByLineId(
     field: LineIdField,
     fieldIndex: number,
     refreshIfOlderThan?: number,
-    forceFull = false
-  ): Promise<IndexOutcome | "timeout"> => {
+    forceFull = false,
+    graceMs?: number
+  ): Promise<IndexOutcome | "timeout" | "building"> => {
     const key = lineIndexKey(options.shop, field);
     await loadPersistedIndex(key, field);
     const cached = lineIndexCache.get(key);
@@ -568,11 +582,12 @@ export async function getMemberIdByLineId(
     }
 
     if (forceFull) return build;
-    const remaining = waitUntil - now();
-    if (remaining <= 0) return "timeout";
+    // 後ろに項目がある、初めての表づくり: 少しだけ待ち、まだなら作りかけを待たずに次の項目の表で探す（#199 見直し P2①）
+    const remaining = graceMs !== undefined ? Math.min(graceMs, Math.max(0, waitUntil - now())) : waitUntil - now();
+    if (remaining <= 0) return graceMs !== undefined ? "building" : "timeout";
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), remaining);
+    const timeout = new Promise<"timeout" | "building">((resolve) => {
+      timer = setTimeout(() => resolve(graceMs !== undefined ? "building" : "timeout"), remaining);
     });
     try {
       return await Promise.race([build, timeout]);
@@ -645,7 +660,25 @@ export async function getMemberIdByLineId(
         }
       }
 
-      let outcome = await fieldIndexFor(field, fieldIndex);
+      // この項目の表がまだ無く（メモリにも DB にも）、後ろに項目があるときは、表づくりを始めるだけにして
+      // 作り終わるまで待たず、次の項目の表で探す。1/7 の LINE CRM の切り替えで line_crm.line_user_id の表を
+      // 初めて作る間も、socialplus.line の表にいる人には答えられる（#199 見直し P2①）。
+      const fieldKey = lineIndexKey(options.shop, field);
+      await loadPersistedIndex(fieldKey, field);
+      const hasLaterField = fieldIndex < fields.length - 1;
+      let outcome: Awaited<ReturnType<typeof fieldIndexFor>>;
+      if (hasLaterField && !lineIndexCache.has(fieldKey)) {
+        outcome = await fieldIndexFor(field, fieldIndex, undefined, false, firstBuildGraceMs);
+        if (outcome === "building") {
+          // 表づくりは裏で続く。後の項目で見つからなくても、この項目にいる人かもしれないので「見つからない」とは言わない。
+          // 失敗（failed・throttled）は今までどおり下で止める（後の項目へは進まない。レビュー #36 の P2-1）
+          console.warn("[member-card] Index not ready yet. Answer from later field:", fieldLabel(field));
+          unsureMiss = true;
+          continue;
+        }
+      } else {
+        outcome = await fieldIndexFor(field, fieldIndex);
+      }
       // 15 分・6 時間を過ぎた読み足し・見直しが失敗・枠切れ・時間切れでも、手元に表があればそれで答える
       // （全件を見た表なので「いない」も言える。初めての表づくりのときだけ下で混雑・エラーを返す）。
       if (typeof outcome !== "object" && outcome !== "none") {

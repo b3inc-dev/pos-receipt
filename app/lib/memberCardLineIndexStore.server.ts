@@ -196,7 +196,27 @@ export async function deleteMemberCardShopIndex(shopDomain: string): Promise<voi
   await prisma.memberCardLineIndex.deleteMany({ where: { shop: { shopDomain } } });
 }
 
-/** 夜中の作り直しの対象: 表を残している店（会員証を使っている店）。 */
+/** DB にその店の表が 1 つでもあるか（起動したときに作り始めるかを決める） */
+export async function hasMemberCardIndex(shopDomain: string): Promise<boolean> {
+  const row = await prisma.memberCardLineIndex.findFirst({ where: { shop: { shopDomain } }, select: { id: true } });
+  return Boolean(row);
+}
+
+/**
+ * 会員証を使っている店（夜中の作り直し・起動したときの作り始めの対象）。
+ * 自社用で LINE とのつなぎ込みが済んでいれば、入っている店（オフラインの鍵がある店）をすべて。
+ * それに、表を残している店を足す（#199 見直し P2②。前は表を残している店だけで、出した直後は誰も対象にならなかった）。
+ */
+export async function memberCardShops({ inhouse, configured }: { inhouse: boolean; configured: boolean }): Promise<string[]> {
+  const shops = new Set(await shopsWithMemberCardIndex());
+  if (inhouse && configured) {
+    const sessions = await prisma.session.findMany({ where: { isOnline: false }, select: { shop: true }, distinct: ["shop"] });
+    for (const s of sessions) shops.add(s.shop);
+  }
+  return [...shops].sort();
+}
+
+/** 表を残している店。 */
 export async function shopsWithMemberCardIndex(): Promise<string[]> {
   const rows = await prisma.memberCardLineIndex.findMany({
     select: { shop: { select: { shopDomain: true } } },

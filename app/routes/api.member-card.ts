@@ -12,6 +12,7 @@ import {
   type GetMemberIdResponse,
 } from "../lib/customer.server";
 import { isInhouseMode } from "../utils/planFeatures.server";
+import { memberCardIndexPersistEnabled } from "../utils/memberCardIndexRun";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -104,8 +105,9 @@ export async function action({ request }: ActionFunctionArgs) {
     shop,
     // 表づくりは 25 分以上かかることがあるので、途中で鍵を取り直す（12/22 の途中 401）。
     freshAdmin: async () => (await unauthenticated.admin(shop)).admin,
-    // 表を DB にも残す（出し直したあとも全件を読み直さない。T さんの決定 2026-12-29・案 B）
-    indexStore: prismaLineIndexStore,
+    // 表を DB にも残す（出し直したあとも全件を読み直さない。T さんの決定 2026-12-29・案 B）。
+    // 環境変数 MEMBER_CARD_INDEX_PERSIST=off で止める（メモリの表だけの前の動きに戻る。#199 見直し P3②）
+    ...(memberCardIndexPersistEnabled() ? { indexStore: prismaLineIndexStore } : {}),
   });
 
   if (!memberResult.ok) {
