@@ -643,6 +643,21 @@ export const POS_DEVICE_LOOKUP_CHUNK = 5;
 export type PosDeviceLookupStats = { failedOrderIds: Set<string> };
 
 /**
+ * 端末を読めなかった注文の写しに付ける印（JSON には出ない symbol。写しを `{ ...order }` で作り直しても残る）。
+ * 精算は同じ注文をいくつかの取得で読み、最初に入った写しを使うことがあるので、最後に使う写しで失敗を数え直す（#203 見直し P2）
+ */
+export const POS_DEVICE_LOOKUP_FAILED: unique symbol = Symbol("posDeviceLookupFailed");
+
+/** 最後に使う注文の写しのうち、端末を読めなかったものの id */
+export function posDeviceLookupFailedIds(orders: readonly object[]): Set<string> {
+  const out = new Set<string>();
+  for (const o of orders) {
+    if ((o as Record<symbol, unknown>)[POS_DEVICE_LOOKUP_FAILED] === true) out.add((o as { id: string }).id);
+  }
+  return out;
+}
+
+/**
  * 読み足した端末を注文ごとに覚えておく（#190 見直し P2）。1 回の精算の中で fetchAllOrders を 4 回以上呼び、
  * 売上サマリーは「日数 × 店」で精算の集計をくり返すので、同じ注文を何度も読まない。
  * キーは「注文 id + ロケーションの無い返金 TX の id」。返金が増えたらキーが変わり読み直す。
@@ -757,9 +772,11 @@ async function fillPosDeviceRefundLocationsForOrders(
     if (extraById.has(o.id)) stats?.failedOrderIds.delete(o.id);
     else stats?.failedOrderIds.add(o.id);
   }
+  const targetIds = new Set(targets.map((o) => o.id));
   return orders.map((o) => {
     const extra = extraById.get(o.id);
-    return extra ? fillPosDeviceRefundLocations(mergePosDeviceTxExtras(o, extra)) : o;
+    if (extra) return fillPosDeviceRefundLocations(mergePosDeviceTxExtras(o, extra));
+    return targetIds.has(o.id) ? { ...o, [POS_DEVICE_LOOKUP_FAILED]: true } : o;
   });
 }
 
@@ -1096,6 +1113,13 @@ async function buildSettlementPreviewImpl(
       const shiftedRaw = await fetchAllOrders(admin, byIdQuery, "CREATED_AT", deviceLookup);
       ordersUnion = unionSettlementOrdersById(ordersUnion, shiftedRaw);
     }
+  }
+  // 端末を読めなかった数は、精算で使う写しで数え直す。前の取得で読めなかった写しが残り、あとの取得で読めた写しが
+  // 捨てられたときも数える（mergeCrossLocationRefundOrders は入っている注文を置きかえない。#203 見直し P2）
+  {
+    const failedInUse = posDeviceLookupFailedIds(ordersUnion);
+    deviceLookup.failedOrderIds.clear();
+    for (const id of failedInUse) deviceLookup.failedOrderIds.add(id);
   }
 
   const attributionOpts: GasAggregateAttributionOpts = {

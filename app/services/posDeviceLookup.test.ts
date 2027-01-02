@@ -10,9 +10,10 @@ import { beforeEach, describe, it, mock } from "node:test";
 mock.module("../db.server", { defaultExport: {} });
 mock.module("../shopify.server", { namedExports: { authenticate: {}, unauthenticated: {} } });
 
-const { fetchSettlementOrdersByIds, resetPosDeviceLookupCacheForTest, POS_DEVICE_LOOKUP_CHUNK } = await import(
+const { fetchSettlementOrdersByIds, resetPosDeviceLookupCacheForTest, POS_DEVICE_LOOKUP_CHUNK, posDeviceLookupFailedIds } = await import(
   "./settlementEngine.server"
 );
+const { mergeCrossLocationRefundOrders } = await import("./settlementAggregatePure.server");
 
 const store = "gid://shopify/Location/84233748726";
 
@@ -126,5 +127,22 @@ describe("端末の読み足しを覚えて、まとめて読む（#190 見直�
     const ok = fakeAdmin(2);
     await fetchSettlementOrdersByIds(ok.admin as never, ids(2), stats);
     assert.equal(stats.failedOrderIds.size, 0);
+  });
+  it("精算で使う写しが読めなかったほうなら、あとの取得で読めても失敗に数える（#203 見直し P2）", async () => {
+    // 例: 前日売上・今日 POS で返金の注文。店の取得（qUpdated）では端末を読めず、返金の取得（qRefundUpdated）では読めた
+    const broken = fakeAdmin(1, { failIds: ["gid://shopify/Order/1"] });
+    const [failedCopy] = await fetchSettlementOrdersByIds(broken.admin as never, ids(1));
+    const ok = fakeAdmin(1);
+    const [goodCopy] = await fetchSettlementOrdersByIds(ok.admin as never, ids(1));
+    assert.equal(refundLocation(failedCopy as never), null);
+    assert.equal(refundLocation(goodCopy as never), store);
+    // 入っている注文は置きかえない → 精算は読めなかった写しを使う
+    const used = mergeCrossLocationRefundOrders([failedCopy] as never[], [goodCopy] as never[], () => true, store, "84233748726", "refund_transaction_pos_location");
+    assert.deepEqual([...posDeviceLookupFailedIds(used)], ["gid://shopify/Order/1"]);
+    // 読めた写しが使われるなら数えない
+    assert.equal(posDeviceLookupFailedIds([goodCopy]).size, 0);
+    // 写しを作り直しても（{ ...order }）印は残り、JSON には出ない
+    assert.deepEqual([...posDeviceLookupFailedIds([{ ...failedCopy }])], ["gid://shopify/Order/1"]);
+    assert.ok(!JSON.stringify(failedCopy).includes("posDeviceLookupFailed"));
   });
 });
